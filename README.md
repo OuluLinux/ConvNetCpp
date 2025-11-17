@@ -1,85 +1,103 @@
-# ConvNetC++
-ConvNetC++ is a C++ port of [ConvNetJS](https://github.com/karpathy/convnetjs), [ConvNetSharp](https://github.com/cbovar/ConvNetSharp), [RecurrentJS](https://github.com/karpathy/recurrentjs) and 
-[ReinforceJS](https://github.com/karpathy/reinforcejs).
+# ConvNetCpp
 
-It currently supports:
+ConvNetCpp is a C++ implementation of convolutional neural networks with integration of llama.cpp for AI model processing capabilities.
 
-- Common **Neural Network modules** (fully connected layers, non-linearities)
-- Classification (SVM/Softmax) and Regression (L2) **cost functions**
-- Ability to specify and train **Convolutional Networks** that process images
-- An **Reinforcement Learning** module, based on Deep Q Learning
-- Deep **Recurrent Neural Networks** (RNN) 
-- **Long Short-Term Memory networks** (LSTM) 
-- **Recurrent Highway Networks** (RHN)
-- In fact, the library is more general because it has functionality to construct arbitrary **expression graphs** over which the library can perform **automatic differentiation** similar to what you may find in Theano for Python, or in Torch etc. Currently, the code uses this very general functionality to implement RNN/LSTM, but one can build arbitrary Neural Networks and do automatic backprop.
+## Prerequisites
 
-## Example code
+- C++17 compatible compiler (clang++ or g++)
+- Git
+- CMake (required for building dependencies)
+- Make or Ninja build system
 
-Screenshot of [a CIFAR-10 classification example](http://cs.stanford.edu/people/karpathy/convnetjs/demo/cifar10.html) translated to ConvNetC++. 
-![Classify CIFAR-10 example](https://github.com/OuluLinux/ConvNetCpp/raw/master/docs/classifycifar10.jpg)
+## Getting Started
 
-##### For screenshots of examples, see [the gallery](https://github.com/OuluLinux/ConvNetCpp/blob/master/GALLERY.md).
+### Clone the Repository with Submodules
 
-ConvNetC++ includes all original examples from ConvNetJS and also examples from RecurrentJS and ReinforceJS, even tough they were separate libraries originally.
+Since this project uses git submodules, you need to either clone with submodules:
 
-A typical usage might look something like:
-```c++
-// species a 2-layer neural network with one hidden layer of 20 neurons
-Net net;
-
-// input layer declares size of input. here: 2-D data
-// ConvNet U++ works on 3-Dimensional volumes (width, height, depth), but if you're not dealing with images
-// then the first two dimensions (width, height) will always be kept at size 1
-InputLayer input(1, 1, 2);
-net.AddLayer(input);
-
-// declare 20 neurons
-FullyConnLayer fullcon1(20);
-fullcon1.bias_pref = 0.1;
-net.AddLayer(fullcon1);
-
-// declare a ReLU (rectified linear unit non-linearity)
-ReluLayer relu1;
-net.AddLayer(relu1);
-
-// declare 20 neurons
-FullyConnLayer fullcon2(20);
-fullcon2.bias_pref = 0.1;
-net.AddLayer(fullcon2);
-
-// declare a ReLU (rectified linear unit non-linearity)
-ReluLayer relu2;
-net.AddLayer(relu2);
-
-// declare a fully connected layer that will be used by the softmax layer
-FullyConnLayer fullcon3(2);
-net.AddLayer(fullcon3);
-
-// a softmax classifier predicting probabilities for two classes: 0,1
-SoftmaxLayer softmax(2);
-net.AddLayer(softmax);
-
-// forward a random data point through the network
-Volume x(1, 1, 2, 0);
-x.Set(0, +0.5);
-x.Set(1, -1.3);
-Volume& probability_volume = net.Forward(x);
-
-// prob is a Volume. Volumes have a property Weights that stores the raw data, and WeightGradients that stores gradients
-LOG("probability that x is class 0: " << probability_volume.GetWeights()[0]); // prints 0.50101
-
-SgdTrainer trainer(net);
-trainer.SetLearningRate(0.01).SetL2Decay(0.001);
-trainer.Train(x, 0, 0);
-
-Volume& probability_volume2 = net.Forward(x);
-LOG("probability that x is class 0: " << probability_volume2.GetWeights()[0]);
-// prints 0.50374
+```bash
+git clone --recurse-submodules https://github.com/username/ConvNetCpp.git
 ```
 
-## Compiling the library and examples
-ConvNetC++ requires the cross-platform library [Ultimate++](https://sourceforge.net/projects/upp/files/upp/2015.2/), which works in all platforms (Windows, Linux, OSX, FreeBSD). Even Windows XP is 
-supported, because the U++ version 9251 and Windows 7 SDK are the minimum requirements. Getting this to work in OSX is probably easier with wine, than with native solution, which is incomplete.
+Or if you've already cloned the repository, initialize and update submodules separately:
 
-After you have installed the Ultimate++, create a new assembly for the ConvNetC++ by looking included assemblies as examples.
-You can compile examples with the included MINGW compiler, but compiling them with the Visual Studio compiler makes it a lot faster.
+```bash
+git submodule update --init --recursive
+```
+
+### Build the Project
+
+The project requires building its dependencies. Follow the build instructions in the respective directories:
+
+1. Build llama.cpp submodule:
+```bash
+cd src/llama.cpp
+mkdir build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release
+make -j$(nproc)
+```
+
+The above commands will:
+- Create a build directory inside llama.cpp
+- Configure the build using CMake with Release flags for optimized performance
+- Build all necessary binaries and libraries with parallel compilation using all CPU cores
+- Place the resulting executables and libraries in `src/llama.cpp/build/bin`
+
+After building, the llama.cpp directory will contain:
+- Essential libraries (libggml.so, libllama.so, etc.)
+- Executables (llama-cli, llama-server, llama-bench, etc.)
+- Test utilities and example programs
+
+2. Build the main ConvNetCpp project:
+Instructions for building the main project are available in the build documentation.
+
+## Configuration Notes
+
+The project uses a CLANG.bm configuration file that references the built llama.cpp binaries and libraries. Ensure that the path in CLANG.bm matches where you built the project. By default, it expects the binaries in:
+- Path: `/home/sblo/Dev/ConvNetCpp/src/llama.cpp/build/bin`
+- Include: `/home/sblo/Dev/ConvNetCpp/src/llama.cpp/ggml/include;/home/sblo/Dev/ConvNetCpp/src/llama.cpp/include`
+- Library: `/home/sblo/Dev/ConvNetCpp/src/llama.cpp/build/bin`
+
+## Project Structure
+
+- `src/ConvNet`: Main ConvNet implementation
+- `src/ConvNetCtrl`: ConvNet control components
+- `src/llama.cpp`: AI model processing submodule
+- `examples/`: Example implementations
+- `docs/`: Documentation
+- `tutorial/`: Tutorial materials
+- `upptst/`: Unit/performance tests
+
+## Git Submodules
+
+This project uses the following git submodules:
+
+- `src/llama.cpp`: A C/C++ library for AI models, specifically optimized for LLM inference
+
+### Working with Submodules
+
+After cloning or when updating the repository, always ensure submodules are up to date:
+
+```bash
+# Update all submodules to their latest commits
+git submodule update --remote --merge
+
+# If you want to update submodules to the latest commits and also pull latest changes
+git pull --recurse-submodules
+
+# To initialize and update submodules (if they are not initialized)
+git submodule update --init --recursive
+```
+
+### Contributing
+
+1. Fork the repository
+2. Create your feature branch
+3. Ensure submodules are properly updated if needed
+4. Commit your changes
+5. Push to the branch
+6. Create a new Pull Request
+
+## License
+
+This project is licensed under the terms found in the LICENSE file.

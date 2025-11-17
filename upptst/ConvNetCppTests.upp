@@ -1,0 +1,21 @@
+{
+	"name": "ConvNetCppTests",
+	"include": [
+		"src/ConvNet",
+		"src/ConvNetCtrl",
+		"upptst"
+	],
+	"defs": [],
+	"libs": [],
+	"out": "bin/tests",
+	"src": [
+		"upptst/TestMain.cpp",
+		"upptst/GGUFTest/GGUFTest.cpp"
+	],
+	"precompile": false,
+	"console": true,
+	"upp": [
+		"Core",
+		"ConvNet"
+	]
+}

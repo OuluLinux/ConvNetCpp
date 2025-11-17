@@ -76,6 +76,13 @@
 #include "Agent.h"
 #include "Recurrent.h"
 #include "RecurrentSession.h"
+#include "MemoryPool.h"
+#include "RuntimeFlexibility.h"
+#include "CrtpLayers.h"
+#include "Tokenization.h"
+// #include "TransformerLayers.h"  // Temporarily removed due to build issues
+// #include "GptLayers.h"          // Temporarily removed due to build issues
+// #include "ParallellaSupport.h"  // Temporarily removed due to build issues
 #include "MagicNet.h"
 
 #endif
