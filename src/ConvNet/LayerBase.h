@@ -36,7 +36,9 @@ enum {
 	MAXOUT_LAYER,
 	SVM_LAYER,
 	HETEROSCEDASTICREGRESSION_LAYER,
-	CUSTOM_LAYER
+	CUSTOM_LAYER,
+	FLATTEN_LAYER,
+	UNFLATTEN_LAYER
 };
 
 class LayerBase {
@@ -187,6 +189,16 @@ public:
 	void BackwardUnpool();
 	void InitUnpool(int input_width, int input_height, int input_depth);
 	String ToStringUnpool() const;
+
+	// Flatten / Unflatten reshape layers
+	Volume& ForwardFlatten(Volume& input, bool is_training = false);
+	void BackwardFlatten();
+	void InitFlatten(int input_width, int input_height, int input_depth);
+	String ToStringFlatten() const;
+	Volume& ForwardUnflatten(Volume& input, bool is_training = false);
+	void BackwardUnflatten();
+	void InitUnflatten(int input_width, int input_height, int input_depth);
+	String ToStringUnflatten() const;
 	
 	// Relu layer
 	Volume& ForwardRelu(Volume& input, bool is_training = false);

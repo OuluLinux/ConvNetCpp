@@ -86,6 +86,8 @@ public:
 	LayerBase&			AddDeconvLayer(int width, int height, int filter_count, double l1_decay_mul=0.0, double l2_decay_mul=1.0, int stride=1, int pad=0, double bias_pref=0.0);
 	LayerBase&			AddPoolLayer(int width, int height, int stride=2, int pad=0);
 	LayerBase&			AddUnpoolLayer(int width, int height, int stride=2, int pad=0);
+	LayerBase&			AddFlattenLayer();
+	LayerBase&			AddUnflattenLayer(int width, int height);
 	LayerBase&			AddReluLayer();
 	LayerBase&			AddSigmoidLayer();
 	LayerBase&			AddTanhLayer();

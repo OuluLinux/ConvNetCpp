@@ -343,6 +343,18 @@ bool AddTanh(Session& s, Value&, String&) {
 	return true;
 }
 
+bool AddFlatten(Session& s, Value&, String&) {
+	s.AddFlattenLayer();
+	return true;
+}
+
+bool AddUnflatten(Session& s, Value& row, String& error) {
+	Value width = RequireArg(row, "width", "unflatten", error); if (!error.IsEmpty()) return false;
+	Value height = RequireArg(row, "height", "unflatten", error); if (!error.IsEmpty()) return false;
+	s.AddUnflattenLayer((int)width, (int)height);
+	return true;
+}
+
 bool AddMaxout(Session& s, Value& row, String& error) {
 	Value group_size = RequireArg(row, "group_size", "maxout", error);
 	if (!error.IsEmpty()) return false;
@@ -455,6 +467,11 @@ bool SetTrainerWindowgrad(TrainerBase& trainer, Value&, String&) {
 	return true;
 }
 
+bool SetTrainerRmsprop(TrainerBase& trainer, Value&, String&) {
+	trainer.SetType(TRAINER_RMSPROP);
+	return true;
+}
+
 }
 
 void RegisterBuiltinSessionModules() {
@@ -554,6 +571,11 @@ void RegisterBuiltinSessionModules() {
 	reg.RegisterLayer("relu", AddRelu, LayerSpec("relu", "ReLU", true, true, {}));
 	reg.RegisterLayer("sigmoid", AddSigmoid, LayerSpec("sigmoid", "Sigmoid", true, true, {}));
 	reg.RegisterLayer("tanh", AddTanh, LayerSpec("tanh", "Tanh", true, true, {}));
+	reg.RegisterLayer("flatten", AddFlatten, LayerSpec("flatten", "Flatten", true, true, {}));
+	reg.RegisterLayer("unflatten", AddUnflatten, LayerSpec("unflatten", "Unflatten", true, true, {
+		ParamSpec("width", "EditIntSpin", 2),
+		ParamSpec("height", "EditIntSpin", 2),
+	}));
 	reg.RegisterLayer("maxout", AddMaxout, LayerSpec("maxout", "Maxout", true, true, {
 		ParamSpec("group_size", "EditIntSpin", 2),
 	}));
@@ -643,6 +665,13 @@ void RegisterBuiltinSessionModules() {
 		ParamSpec("learning_rate", "EditDoubleSpin", 0.01),
 		ParamSpec("eps", "EditDoubleSpin", 0.000001),
 		ParamSpec("ro", "EditDoubleSpin", 0.95),
+		ParamSpec("batch_size", "EditIntSpin", 1),
+		ParamSpec("l2_decay", "EditDoubleSpin", 0.0),
+	}));
+	reg.RegisterTrainer("rmsprop", SetTrainerRmsprop, TrainerSpec("rmsprop", "RMSProp", {
+		ParamSpec("learning_rate", "EditDoubleSpin", 0.001),
+		ParamSpec("eps", "EditDoubleSpin", 0.0000001),
+		ParamSpec("ro", "EditDoubleSpin", 0.9),
 		ParamSpec("batch_size", "EditIntSpin", 1),
 		ParamSpec("l2_decay", "EditDoubleSpin", 0.0),
 	}));
