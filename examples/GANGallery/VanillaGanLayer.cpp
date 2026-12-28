@@ -1,4 +1,4 @@
-#include "GAN.h"
+#include "GanLayers.h"
 
 
 

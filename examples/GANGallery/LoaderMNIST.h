@@ -1,5 +1,5 @@
-#ifndef _GAN_LoaderMNIST_h_
-#define _GAN_LoaderMNIST_h_
+#ifndef _GANGALLERY_LoaderMNIST_h_
+#define _GANGALLERY_LoaderMNIST_h_
 
 #include <CtrlLib/CtrlLib.h>
 #include <ConvNet/ConvNet.h>
