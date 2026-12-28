@@ -42,14 +42,19 @@ uppbuilder src/ConvNetTest --bazaarcore <path-to-BazaarCore> -v
 ./bin/ConvNetTest
 ```
 
-To build all example applications at once:
+To build a single example application:
 
 ```bash
-./script/build-examples.sh
+uppbuilder examples/ClassifyImages --bazaarcore <path-to-BazaarCore> -v
 ```
 
 Headless unit tests live in `src/ConvNetTest` and cover XOR training, reshape layers,
-the rmsprop trainer, and the diffusion-model topology.
+the rmsprop trainer, and the diffusion-model topology:
+
+```bash
+uppbuilder src/ConvNetTest --bazaarcore <path-to-BazaarCore> -v
+./bin/ConvNetTest
+```
 
 ## Project Structure
 
@@ -59,8 +64,6 @@ the rmsprop trainer, and the diffusion-model topology.
 - `examples/`: The runnable toy example applications
 - `docs/`: Gallery screenshots and design notes
 - `tutorial/`: Tutorial materials
-- `nn/`: Model manifests and graph templates
-- `script/`: Build helpers
 
 ## License
 

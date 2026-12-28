@@ -2,7 +2,7 @@
 
 ## Repo Role
 
-ConvNetCpp is a high-performance scientific machine learning engine, GUI, and CLI repository for neural networks, transformers, and vision recognition tasks with custom CUDA acceleration.
+ConvNetCpp is a C++ neural network engine with a collection of small native GUI example applications — a toy-example tour in the spirit of the ConvNetJS demos.
 
 Build with `UppBuilder`:
 ```bash
@@ -25,9 +25,6 @@ To maintain architectural purity and domain-agnostic scalability, always use gen
 - `src/ConvNetCtrl`: Visualization widgets, heatmap displays, and training loss curves.
 - `src/ConvNetCLI`: Headless console runner with script execution support.
 - `src/ConvNetPlugin`: ScriptIDE plugin exposing neural network training and inference.
-- `src/AnnLayCore`: Core logic for annotation layers and generic recognition pipelines.
-- `src/AnnotationEditor`: Main GUI tool for dataset management and model training.
-- `src/OCR`: Optical Character Recognition engine and utilities.
 
 ## CI Status
 CI is currently disabled during the repository reorganization (commit bdcfaa3): `.github/workflows/ci.yml` was renamed to `ci.yml.disabled`, which GitHub Actions ignores. Before re-enabling, review the platform matrix it targeted:

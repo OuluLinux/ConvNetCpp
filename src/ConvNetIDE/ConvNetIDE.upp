@@ -1,9 +1,7 @@
-description "Python IDE with ConvNet and OCR support\377";
+description "Python IDE with ConvNet support\377";
 
 uses
     ScriptIDE,
-    OCRPlugin,
-    OCRForm,
     ConvNetPlugin;
 
 file
