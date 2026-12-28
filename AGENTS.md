@@ -29,10 +29,12 @@ To maintain architectural purity and domain-agnostic scalability, always use gen
 - `src/AnnotationEditor`: Main GUI tool for dataset management and model training.
 - `src/OCR`: Optical Character Recognition engine and utilities.
 
-## CI Matrix
-Continuous integration tests 4 platforms on every push:
+## CI Status
+CI is currently disabled during the repository reorganization (commit bdcfaa3): `.github/workflows/ci.yml` was renamed to `ci.yml.disabled`, which GitHub Actions ignores. Before re-enabling, review the platform matrix it targeted:
 - Ubuntu Linux (GCC)
 - Ubuntu Linux (Clang)
 - macOS (Apple Clang)
 - Windows (MSVC 2022 x64)
 - Ubuntu Linux CUDA Backend & Evaluator Suite (`cuda-evaluator-ci`)
+
+Headless verification runs locally instead: build and execute `src/ConvNetTest` (XOR training, reshape layers, rmsprop, DiffusionModel topology).
