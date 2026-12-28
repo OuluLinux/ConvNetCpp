@@ -1,0 +1,21 @@
+uses
+	CtrlLib,
+	ConvNet,
+	ConvNetCtrl;
+
+file
+	main.cpp,
+	GangGallery.h,
+	GangGallery.cpp,
+	GanLayers.h,
+	VanillaGanLayer.cpp,
+	ConditionalGANLayer.cpp,
+	ToyGan.h,
+	ToyGan.cpp,
+	LoaderMNIST.h,
+	LoaderMNIST.cpp,
+	GANGallery.iml;
+
+mainconfig
+	"" = "GUI",
+	"" = "GUI USEMALLOC";
