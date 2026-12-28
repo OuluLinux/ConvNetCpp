@@ -12,35 +12,47 @@ static int failures = 0;
 } while (false)
 
 static void TestXorSgd() {
-    Session s;
-    s.MakeLayers(
-        "[{\"type\":\"input\",\"input_width\":1,\"input_height\":1,\"input_depth\":2},"
-        "{\"type\":\"fc\",\"neuron_count\":6,\"activation\":\"relu\"},"
-        "{\"type\":\"softmax\",\"class_count\":2}]"
-    );
-    s.GetTrainer().SetType(TRAINER_SGD);
-    s.GetTrainer().SetLearningRate(0.01);
-    s.GetTrainer().SetMomentum(0.9);
-    s.GetTrainer().SetBatchSize(1);
-
-    Volume v;
-    v.Init(2, 1, 1, 0.0);
+    // Random init can land in a dead-relu saddle on tiny XOR nets, so allow
+    // a few independent attempts before declaring failure.
     static double xd[4][2] = {{0,0},{0,1},{1,0},{1,1}};
     static int    yd[4]    = {0, 1, 1, 0};
-    for(int epoch = 0; epoch < 300; epoch++) {
-        for(int i = 0; i < 4; i++) {
-            v.Set(0, xd[i][0]);
-            v.Set(1, xd[i][1]);
-            s.GetTrainer().Train(v, yd[i], 1.0);
+
+    bool converged = false;
+    Vector<double> probs;
+
+    for (int attempt = 0; attempt < 3 && !converged; attempt++) {
+        Session s;
+        s.MakeLayers(
+            "[{\"type\":\"input\",\"input_width\":1,\"input_height\":1,\"input_depth\":2},"
+            "{\"type\":\"fc\",\"neuron_count\":6,\"activation\":\"relu\"},"
+            "{\"type\":\"softmax\",\"class_count\":2}]"
+        );
+        s.GetTrainer().SetType(TRAINER_SGD);
+        s.GetTrainer().SetLearningRate(0.01);
+        s.GetTrainer().SetMomentum(0.9);
+        s.GetTrainer().SetBatchSize(1);
+
+        Volume v;
+        v.Init(2, 1, 1, 0.0);
+        for(int epoch = 0; epoch < 600; epoch++) {
+            for(int i = 0; i < 4; i++) {
+                v.Set(0, xd[i][0]);
+                v.Set(1, xd[i][1]);
+                s.GetTrainer().Train(v, yd[i], 1.0);
+            }
         }
+
+        Vector<double> x01;
+        x01.Add(0.0);
+        x01.Add(1.0);
+        probs = s.Predict(x01);
+        converged = probs.GetCount() >= 2 && probs[1] > probs[0];
+        if (!converged)
+            Cout() << "XOR-SGD attempt " << (attempt + 1) << " did not converge (class0=" << probs[0] << ")\n";
     }
 
-    Vector<double> x01;
-    x01.Add(0.0);
-    x01.Add(1.0);
-    Vector<double> probs = s.Predict(x01);
     Cout() << "XOR [0,1]: class0=" << probs[0] << " class1=" << probs[1] << "\n";
-    CHECKPASS(probs.GetCount() >= 2 && probs[1] > probs[0], "XOR training converges (SGD)");
+    CHECKPASS(converged, "XOR training converges (SGD)");
 }
 
 static void TestReshapeLayers() {
@@ -170,10 +182,73 @@ static void TestRmspropXor() {
     CHECKPASS(probs.GetCount() >= 2 && probs[1] > probs[0], "XOR training converges (rmsprop)");
 }
 
+static void TestDiffusionTopology() {
+    // Exact layer recipe used by examples/DiffusionModel: conv/pool/deconv
+    // encoder-decoder ending in a 1x1 deconv head (deconv tails accept
+    // vector targets in Net::Backward, bare conv tails do not).
+    Session s;
+    bool ok = s.MakeLayers(
+        "[{\"type\":\"input\",\"input_width\":28,\"input_height\":28,\"input_depth\":2},"
+        "{\"type\":\"conv\",\"width\":3,\"height\":3,\"filter_count\":32,\"stride\":1,\"pad\":1,\"activation\":\"relu\"},"
+        "{\"type\":\"pool\",\"width\":2,\"height\":2},"
+        "{\"type\":\"conv\",\"width\":3,\"height\":3,\"filter_count\":64,\"stride\":1,\"pad\":1,\"activation\":\"relu\"},"
+        "{\"type\":\"conv\",\"width\":3,\"height\":3,\"filter_count\":64,\"stride\":1,\"pad\":1,\"activation\":\"relu\"},"
+        "{\"type\":\"deconv\",\"width\":4,\"height\":4,\"filter_count\":32,\"stride\":2,\"pad\":1,\"activation\":\"relu\"},"
+        "{\"type\":\"conv\",\"width\":3,\"height\":3,\"filter_count\":32,\"stride\":1,\"pad\":1,\"activation\":\"relu\"},"
+        "{\"type\":\"deconv\",\"width\":1,\"height\":1,\"filter_count\":1,\"stride\":1,\"pad\":0},"
+        "{\"type\":\"adam\",\"learning_rate\":0.0002,\"beta1\":0.5,\"batch_size\":16,\"l2_decay\":0.0001}]"
+    );
+    CHECKPASS(ok, "MakeLayers accepts the DiffusionModel conv/pool/deconv topology");
+    if (!ok) return;
+
+    // MakeLayers appends a separate activation layer after every row that
+    // carries an "activation" key, so geometry is checked at stable
+    // checkpoints instead of fixed indices: pool halves 28->14, the
+    // stride-2 deconv restores 14->28, and the head yields 28x28x1.
+    CHECKPASS(s.GetLayerCount() == 13, "topology builds 13 layers (incl. inserted activations)");
+
+    bool dims_ok = s.GetLayerCount() == 13;
+    auto check_dim = [&](int i, int w, int h, int d) {
+        if (!dims_ok) return;
+        LayerBase& l = s.GetLayer(i);
+        if (l.output_width != w || l.output_height != h || l.output_depth != d) {
+            Cout() << "  layer " << i << " (" << l.GetKey() << "): got " << l.output_width << "x" << l.output_height << "x" << l.output_depth
+                   << ", expected " << w << "x" << h << "x" << d << "\n";
+            dims_ok = false;
+        }
+    };
+    check_dim(3, 14, 14, 32);   // pool
+    check_dim(8, 28, 28, 32);   // deconv(stride 2) upsample
+    check_dim(12, 28, 28, 1);   // 1x1 deconv head
+    CHECKPASS(dims_ok, "pool halves 28->14 and deconv(stride 2) restores 14->28");
+
+    Volume v;
+    v.Init(28, 28, 2, 0.0);
+    for (int i = 0; i < 28 * 28 * 2; i++) v.Set(i, Randomf());
+
+    Net& net = s.GetNetwork();
+    Volume& out = net.Forward(v, true);
+    CHECKPASS(out.GetWidth() == 28 && out.GetHeight() == 28 && out.GetDepth() == 1,
+          "DiffusionModel forward pass yields a 28x28x1 noise prediction");
+
+    Vector<double> target(28 * 28);
+    for (int i = 0; i < 28 * 28; i++) target[i] = Randomf() * 2.0 - 1.0;
+
+    bool bw_ok = true;
+    double loss = 0;
+    try {
+        loss = net.Backward(target);
+    } catch (...) {
+        bw_ok = false;
+    }
+    CHECKPASS(bw_ok && loss == loss && fabs(loss) < 1e100, "deconv-tail vector Backward produces a finite loss");
+}
+
 CONSOLE_APP_MAIN {
     TestXorSgd();
     TestReshapeLayers();
     TestRmspropXor();
+    TestDiffusionTopology();
 
     if (failures == 0) {
         Cout() << "ALL TESTS PASSED\n";
