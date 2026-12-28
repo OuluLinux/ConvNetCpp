@@ -7,7 +7,7 @@ namespace ConvNet {
 
 #define IF_NULL_1(x) (x != NULL ? *x : 1.0)
 
-enum {TRAINER_NULL, TRAINER_ADADELTA, TRAINER_ADAGRAD, TRAINER_ADAM, TRAINER_NETSTEROV, TRAINER_SGD, TRAINER_WINDOWGRAD};
+enum {TRAINER_NULL, TRAINER_ADADELTA, TRAINER_ADAGRAD, TRAINER_ADAM, TRAINER_NETSTEROV, TRAINER_SGD, TRAINER_WINDOWGRAD, TRAINER_RMSPROP};
 
 class TrainerBase {
 	
@@ -98,12 +98,14 @@ public:
 	void TrainImplemNetsterov();
 	void TrainImplemSgd();
 	void TrainImplemWindowgrad();
+	void TrainImplemRmsprop();
 	String ToStringAdadelta() const;
 	String ToStringAdagrad() const;
 	String ToStringAdam() const;
 	String ToStringNetsterov() const;
 	String ToStringSgd() const;
 	String ToStringWindowgrad() const;
+	String ToStringRmsprop() const;
 };
 
 typedef TrainerBase* TrainerBasePtr;

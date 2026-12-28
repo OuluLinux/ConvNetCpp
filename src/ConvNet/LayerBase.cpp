@@ -61,6 +61,8 @@ Volume& LayerBase::Forward(Volume& input, bool is_training) {
 		case DECONV_LAYER:		return ForwardDeconv(input, is_training); break;
 		case POOL_LAYER:		return ForwardPool(input, is_training); break;
 		case UNPOOL_LAYER:		return ForwardUnpool(input, is_training); break;
+		case FLATTEN_LAYER:		return ForwardFlatten(input, is_training); break;
+		case UNFLATTEN_LAYER:	return ForwardUnflatten(input, is_training); break;
 		case RELU_LAYER:		return ForwardRelu(input, is_training); break;
 		case SIGMOID_LAYER:		return ForwardSigmoid(input, is_training); break;
 		case TANH_LAYER:		return ForwardTanh(input, is_training); break;
@@ -93,6 +95,8 @@ double LayerBase::Backward() {
 		case DECONV_LAYER:		BackwardDeconv(); return 0;
 		case POOL_LAYER:		BackwardPool(); return 0;
 		case UNPOOL_LAYER:		BackwardUnpool(); return 0;
+		case FLATTEN_LAYER:		BackwardFlatten(); return 0;
+		case UNFLATTEN_LAYER:	BackwardUnflatten(); return 0;
 		case RELU_LAYER:		BackwardRelu(); return 0;
 		case SIGMOID_LAYER:		BackwardSigmoid(); return 0;
 		case TANH_LAYER:		BackwardTanh(); return 0;
@@ -149,6 +153,8 @@ String LayerBase::ToString() const {
 		case DECONV_LAYER:		return ToStringDeconv(); break;
 		case POOL_LAYER:		return ToStringPool(); break;
 		case UNPOOL_LAYER:		return ToStringUnpool(); break;
+		case FLATTEN_LAYER:		return ToStringFlatten(); break;
+		case UNFLATTEN_LAYER:	return ToStringUnflatten(); break;
 		case RELU_LAYER:		return ToStringRelu(); break;
 		case SIGMOID_LAYER:		return ToStringSigmoid(); break;
 		case TANH_LAYER:		return ToStringTanh(); break;
@@ -173,6 +179,8 @@ String LayerBase::GetKey() const {
 		case DECONV_LAYER: return "deconv"; break;
 		case POOL_LAYER: return "pool"; break;
 		case UNPOOL_LAYER: return "unpool"; break;
+		case FLATTEN_LAYER: return "flatten"; break;
+		case UNFLATTEN_LAYER: return "unflatten"; break;
 		case RELU_LAYER: return "relu"; break;
 		case SIGMOID_LAYER: return "sigmoid"; break;
 		case TANH_LAYER: return "tanh"; break;
@@ -212,6 +220,10 @@ void LayerBase::Init(int input_width, int input_height, int input_depth) {
 			InitPool(input_width, input_height, input_depth); break;
 		case UNPOOL_LAYER:
 			InitUnpool(input_width, input_height, input_depth); break;
+		case FLATTEN_LAYER:
+			InitFlatten(input_width, input_height, input_depth); break;
+		case UNFLATTEN_LAYER:
+			InitUnflatten(input_width, input_height, input_depth); break;
 		case RELU_LAYER:
 			InitRelu(input_width, input_height, input_depth); break;
 		case SIGMOID_LAYER:

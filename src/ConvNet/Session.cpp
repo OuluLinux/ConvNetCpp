@@ -744,6 +744,22 @@ LayerBase& Session::AddUnpoolLayer(int width, int height, int stride, int pad) {
 	return pool;
 }
 
+LayerBase& Session::AddFlattenLayer() {
+	LayerBase& flatten = net.AddLayer();
+	flatten.layer_type = FLATTEN_LAYER;
+	net.CheckLayer();
+	return flatten;
+}
+
+LayerBase& Session::AddUnflattenLayer(int width, int height) {
+	LayerBase& unflatten = net.AddLayer();
+	unflatten.layer_type = UNFLATTEN_LAYER;
+	unflatten.width = width;
+	unflatten.height = height;
+	net.CheckLayer();
+	return unflatten;
+}
+
 LayerBase& Session::AddReluLayer() {
 	LayerBase& relu = net.AddLayer();
 	relu.layer_type = RELU_LAYER;

@@ -127,6 +127,7 @@ void TrainerBase::TrainImplem() {
 		case TRAINER_NETSTEROV:		TrainImplemNetsterov(); return;
 		case TRAINER_SGD:			TrainImplemSgd(); return;
 		case TRAINER_WINDOWGRAD:	TrainImplemWindowgrad(); return;
+		case TRAINER_RMSPROP:		TrainImplemRmsprop(); return;
 		default: Panic("Invalid trainer type");
 	}
 }
@@ -140,6 +141,7 @@ String TrainerBase::ToString() const {
 		case TRAINER_NETSTEROV:		return ToStringNetsterov();
 		case TRAINER_SGD:			return ToStringSgd();
 		case TRAINER_WINDOWGRAD:	return ToStringWindowgrad();
+		case TRAINER_RMSPROP:		return ToStringRmsprop();
 		default: Panic("Invalid trainer type");
 	}
 	throw Exc("Never");
@@ -154,6 +156,7 @@ String TrainerBase::GetKey() const {
 		case TRAINER_NETSTEROV:		return "netsterov";
 		case TRAINER_SGD:			return "sgd";
 		case TRAINER_WINDOWGRAD:	return "windowgrad";
+		case TRAINER_RMSPROP:		return "rmsprop";
 		default: Panic("Invalid trainer type");
 	}
 	throw Exc("Never");
