@@ -1,0 +1,18 @@
+description "MiniTransformer example\377";
+
+uses
+	CtrlLib;
+
+options
+	"-I.";
+
+file
+	MiniNet.cpp,
+	MiniNet.h,
+	MiniTransformer.cpp,
+	MiniTransformer.h,
+	main.cpp;
+
+mainconfig
+	"" = "GUI",
+	"" = "GUI DEBUG";

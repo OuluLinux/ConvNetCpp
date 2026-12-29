@@ -1,0 +1,481 @@
+#include "MiniNet.h"
+
+#include <math.h>
+
+// ---------------------------------------------------------------------------
+// Corpus + tiny linear-algebra helpers
+// ---------------------------------------------------------------------------
+
+String GetMiniTransformerCorpus() {
+	// Opening of Alice in Wonderland (public domain), punctuation stripped so
+	// the vocabulary stays toy-sized.
+	return "alice was beginning to get very tired of sitting by her sister on "
+	       "the bank and of having nothing to do once or twice she had peeped "
+	       "into the book her sister was reading but it had no pictures or "
+	       "conversations in it and what is the use of a book thought alice "
+	       "without pictures or conversations so she was considering in her own "
+	       "mind as well as she could for the hot day made her feel very sleepy "
+	       "and stupid whether the pleasure of making a daisy chain would be "
+	       "worth the trouble of getting up and picking the daisies when "
+	       "suddenly a white rabbit with pink eyes ran close by her";
+}
+
+static MiniMat Trans(const MiniMat& m) {
+	MiniMat o(m.c, m.r);
+	for (int i = 0; i < m.r; i++)
+		for (int j = 0; j < m.c; j++)
+			o(j, i) = m(i, j);
+	return o;
+}
+
+// O = A * B   (A: r x c) * (B: c x n) -> O: r x n
+static void MM(const MiniMat& A, const MiniMat& B, MiniMat& O) {
+	O.Zero();
+	for (int i = 0; i < A.r; i++)
+		for (int k = 0; k < A.c; k++) {
+			double a = A(i, k);
+			if (a == 0.0) continue;
+			for (int j = 0; j < B.c; j++)
+				O(i, j) += a * B(k, j);
+		}
+}
+
+// gW += X^T * dY   (X: t x m, dY: t x n) -> gW: m x n ; weight-gradient form
+static void GradWT(const MiniMat& X, const MiniMat& dY, MiniMat& gW) {
+	for (int i = 0; i < X.c; i++)
+		for (int j = 0; j < dY.c; j++) {
+			double s = 0.0;
+			for (int t = 0; t < X.r; t++)
+				s += X(t, i) * dY(t, j);
+			gW(i, j) += s;
+		}
+}
+
+// dX = dY * W^T   (dY: t x n, W: m x n) -> dX: t x m
+static void MulWT(const MiniMat& dY, const MiniMat& W, MiniMat& dX) {
+	dX.Zero();
+	for (int i = 0; i < dY.r; i++)
+		for (int j = 0; j < W.r; j++) {
+			double s = 0.0;
+			for (int n = 0; n < dY.c; n++)
+				s += dY(i, n) * W(j, n);
+			dX(i, j) += s;
+		}
+}
+
+static void RowSoftmax(const MiniMat& src, int row, MiniMat& dst) {
+	double mx = -1e300;
+	for (int j = 0; j < src.c; j++)
+		mx = max(mx, src(row, j));
+	double sum = 0.0;
+	for (int j = 0; j < src.c; j++) {
+		dst(row, j) = exp(src(row, j) - mx);
+		sum += dst(row, j);
+	}
+	for (int j = 0; j < src.c; j++)
+		dst(row, j) /= sum;
+}
+
+static double Xavier(double fan_in, double fan_out) {
+	return sqrt(6.0 / (fan_in + fan_out));
+}
+
+static void RandInit(MiniMat& m, double scale) {
+	for (int i = 0; i < m.r; i++)
+		for (int j = 0; j < m.c; j++)
+			m(i, j) = (Randomf() * 2.0 - 1.0) * scale;
+}
+
+// ---------------------------------------------------------------------------
+// MiniTransformerNet
+// ---------------------------------------------------------------------------
+
+void MiniTransformerNet::Build(const String& text) {
+	corpus = text;
+	vocab = Null;
+	for (int i = 0; i < corpus.GetCount(); i++) {
+		int ch = corpus[i];
+		if (vocab.Find(ch) < 0)
+			vocab += ch;
+	}
+	V = vocab.GetCount();
+	corpus_idx.SetCount(corpus.GetCount());
+	for (int i = 0; i < corpus.GetCount(); i++)
+		corpus_idx[i] = vocab.Find(corpus[i]);
+	InitParams();
+}
+
+void MiniTransformerNet::InitParams() {
+	const int T = WIN;
+	Wte  = MiniMat(V, DIM);    RandInit(Wte,  Xavier(V, DIM));
+	Wpos = MiniMat(T, DIM);    RandInit(Wpos, Xavier(T, DIM));
+	Wq   = MiniMat(DIM, DIM);  RandInit(Wq,   Xavier(DIM, DIM));
+	Wk   = MiniMat(DIM, DIM);  RandInit(Wk,   Xavier(DIM, DIM));
+	Wv   = MiniMat(DIM, DIM);  RandInit(Wv,   Xavier(DIM, DIM));
+	Wo   = MiniMat(DIM, DIM);  RandInit(Wo,   Xavier(DIM, DIM));
+	W1   = MiniMat(DIM, FFN);  RandInit(W1,   Xavier(DIM, FFN));
+	b1   = MiniMat(1, FFN);    b1.Zero();
+	W2   = MiniMat(FFN, DIM);  RandInit(W2,   Xavier(FFN, DIM));
+	b2   = MiniMat(1, DIM);    b2.Zero();
+	Wh   = MiniMat(DIM, V);    RandInit(Wh,   Xavier(DIM, V) * 0.3);
+
+	gWte = MiniMat(V, DIM);   gWpos = MiniMat(T, DIM);
+	gWq  = MiniMat(DIM, DIM); gWk   = MiniMat(DIM, DIM);
+	gWv  = MiniMat(DIM, DIM); gWo   = MiniMat(DIM, DIM);
+	gW1  = MiniMat(DIM, FFN); gb1   = MiniMat(1, FFN);
+	gW2  = MiniMat(FFN, DIM); gb2   = MiniMat(1, DIM);
+	gWh  = MiniMat(DIM, V);
+
+	x0 = MiniMat(T, DIM);   q = MiniMat(T, DIM);    k = MiniMat(T, DIM);
+	v = MiniMat(T, DIM);   att = MiniMat(T, T);     ctx = MiniMat(T, DIM);
+	x1 = MiniMat(T, DIM);   pre1 = MiniMat(T, FFN); h1 = MiniMat(T, FFN);
+	x2 = MiniMat(T, DIM);   logits = MiniMat(T, V); probs = MiniMat(T, V);
+	win_tok.SetCount(T);
+
+	param_n = 0;
+	params[param_n++] = &Wte;  params[param_n++] = &Wpos; params[param_n++] = &Wq;
+	params[param_n++] = &Wk;   params[param_n++] = &Wv;   params[param_n++] = &Wo;
+	params[param_n++] = &W1;   params[param_n++] = &b1;   params[param_n++] = &W2;
+	params[param_n++] = &b2;   params[param_n++] = &Wh;
+	grad_params[0] = &gWte;  grad_params[1] = &gWpos; grad_params[2] = &gWq;
+	grad_params[3] = &gWk;   grad_params[4] = &gWv;   grad_params[5] = &gWo;
+	grad_params[6] = &gW1;   grad_params[7] = &gb1;   grad_params[8] = &gW2;
+	grad_params[9] = &gb2;   grad_params[10] = &gWh;
+	for (int i = 0; i < param_n; i++) {
+		mom1[i] = MiniMat(params[i]->r, params[i]->c);
+		mom2[i] = MiniMat(params[i]->r, params[i]->c);
+	}
+	step_count = 0;
+}
+
+void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logits) {
+	const int T = WIN;
+	const double inv_sqrt_d = 1.0 / sqrt((double)DIM);
+
+	// Token + positional embeddings
+	for (int t = 0; t < T; t++)
+		for (int e = 0; e < DIM; e++)
+			x0(t, e) = Wte(tok[t], e) + Wpos(t, e);
+
+	MM(x0, Wq, q);
+	MM(x0, Wk, k);
+	MM(x0, Wv, v);
+
+	// Causal scaled dot-product attention (scores stored in att, then softmaxed)
+	att.Zero();
+	for (int t = 0; t < T; t++) {
+		double mx = -1e300;
+		for (int u = 0; u <= t; u++) {
+			double s = 0.0;
+			for (int a = 0; a < DIM; a++)
+				s += q(t, a) * k(u, a);
+			att(t, u) = s * inv_sqrt_d;
+			mx = max(mx, att(t, u));
+		}
+		double sum = 0.0;
+		for (int u = 0; u <= t; u++) {
+			att(t, u) = exp(att(t, u) - mx);
+			sum += att(t, u);
+		}
+		for (int u = 0; u <= t; u++)
+			att(t, u) /= sum;
+	}
+
+	MM(att, v, ctx);
+
+	// Residual: x1 = x0 + ctx * Wo
+	{
+		MiniMat proj(T, DIM);
+		MM(ctx, Wo, proj);
+		for (int t = 0; t < T; t++)
+			for (int e = 0; e < DIM; e++)
+				x1(t, e) = x0(t, e) + proj(t, e);
+	}
+
+	// Feed-forward block: h1 = relu(x1*W1 + b1); x2 = x1 + h1*W2 + b2
+	for (int t = 0; t < T; t++)
+		for (int f = 0; f < FFN; f++) {
+			double s = b1(0, f);
+			for (int e = 0; e < DIM; e++)
+				s += x1(t, e) * W1(e, f);
+			pre1(t, f) = s;
+			h1(t, f) = max(0.0, s);
+		}
+	for (int t = 0; t < T; t++)
+		for (int e = 0; e < DIM; e++) {
+			double s = x1(t, e) + b2(0, e);
+			for (int f = 0; f < FFN; f++)
+				s += h1(t, f) * W2(f, e);
+			x2(t, e) = s;
+		}
+
+	MM(x2, Wh, out_logits);
+}
+
+void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d_logits) {
+	const int T = WIN;
+	const int D = DIM;
+	const double inv_sqrt_d = 1.0 / sqrt((double)D);
+
+	// Output head: logits = x2 * Wh
+	GradWT(x2, d_logits, gWh);
+	MiniMat dx2(T, D);
+	MulWT(d_logits, Wh, dx2);
+
+	// Feed-forward residual branch: x2 = x1 + h1*W2 + b2
+	for (int e = 0; e < D; e++) {
+		double s = 0.0;
+		for (int t = 0; t < T; t++)
+			s += dx2(t, e);
+		gb2(0, e) += s;
+	}
+	GradWT(h1, dx2, gW2);
+
+	MiniMat dh1(T, FFN);
+	MulWT(dx2, W2, dh1);
+	for (int t = 0; t < T; t++)
+		for (int f = 0; f < FFN; f++)
+			if (pre1(t, f) <= 0.0)
+				dh1(t, f) = 0.0;
+	GradWT(x1, dh1, gW1);
+	for (int f = 0; f < FFN; f++) {
+		double s = 0.0;
+		for (int t = 0; t < T; t++)
+			s += dh1(t, f);
+		gb1(0, f) += s;
+	}
+
+	// Residual merge: dx1 = dx2 + dh1 * W1^T
+	MiniMat dx1(T, D);
+	MulWT(dh1, W1, dx1);
+	for (int t = 0; t < T; t++)
+		for (int e = 0; e < D; e++)
+			dx1(t, e) += dx2(t, e);
+
+	// Attention output projection: x1 += ctx * Wo
+	GradWT(ctx, dx1, gWo);
+	MiniMat dctx(T, D);
+	MulWT(dx1, Wo, dctx);
+
+	// Context: ctx = att * v
+	MiniMat datt(T, T);
+	MM(dctx, Trans(v), datt);          // datt = dctx * v^T
+	MiniMat dv(T, D);
+	MM(Trans(att), dctx, dv);          // dv   = att^T * dctx
+
+	// Softmax-row gradient at every query position
+	MiniMat ds(T, T);
+	ds.Zero();
+	for (int t = 0; t < T; t++) {
+		double dot = 0.0;
+		for (int u = 0; u <= t; u++)
+			dot += att(t, u) * datt(t, u);
+		for (int u = 0; u <= t; u++)
+			ds(t, u) = att(t, u) * (datt(t, u) - dot);
+	}
+
+	// Scores: s = q * k^T / sqrt(D); masked entries carry ds = 0 already
+	MiniMat dq(T, D), dk(T, D);
+	MM(ds, k, dq);
+	MM(Trans(ds), q, dk);
+	for (int t = 0; t < T; t++)
+		for (int a = 0; a < D; a++) {
+			dq(t, a) *= inv_sqrt_d;
+			dk(t, a) *= inv_sqrt_d;
+		}
+
+	// Projection gradients flowing back into the embeddings
+	MiniMat dx0(T, D);
+	MulWT(dq, Wq, dx0);
+	MiniMat tmp(T, D);
+	MulWT(dk, Wk, tmp);
+	for (int t = 0; t < T; t++)
+		for (int a = 0; a < D; a++)
+			dx0(t, a) += tmp(t, a);
+	MulWT(dv, Wv, tmp);
+	for (int t = 0; t < T; t++)
+		for (int a = 0; a < D; a++)
+			dx0(t, a) += tmp(t, a);
+	// Residual skip: x1 = x0 + proj, so dx1 also flows straight into x0
+	for (int t = 0; t < T; t++)
+		for (int a = 0; a < D; a++)
+			dx0(t, a) += dx1(t, a);
+
+	// q/k/v projections take x0 as their input, so the weight gradients are
+	// x0^T * dq/dk/dv (not q^T/k^T/v^T times the output gradients)
+	GradWT(x0, dq, gWq);
+	GradWT(x0, dk, gWk);
+	GradWT(x0, dv, gWv);
+	for (int t = 0; t < T; t++)
+		for (int e = 0; e < D; e++) {
+			gWte(tok[t], e) += dx0(t, e);
+			gWpos(t, e) += dx0(t, e);
+		}
+}
+
+void MiniTransformerNet::AdamStep() {
+	step_count++;
+	const double beta1 = 0.9, beta2 = 0.999, eps = 1e-8;
+	double c1 = 1.0 - pow(beta1, step_count);
+	double c2 = 1.0 - pow(beta2, step_count);
+	for (int i = 0; i < param_n; i++) {
+		MiniMat& p  = *params[i];
+		MiniMat& g  = *grad_params[i];
+		MiniMat& m  = mom1[i];
+		MiniMat& vv = mom2[i];
+		for (int j = 0; j < p.d.GetCount(); j++) {
+			m.d[j]  = beta1 * m.d[j]  + (1.0 - beta1) * g.d[j];
+			vv.d[j] = beta2 * vv.d[j] + (1.0 - beta2) * g.d[j] * g.d[j];
+			double mh = m.d[j] / c1;
+			double vh = vv.d[j] / c2;
+			p.d[j] -= learning_rate * mh / (sqrt(vh) + eps);
+			g.d[j] = 0.0;
+		}
+	}
+}
+
+double MiniTransformerNet::TrainStep(int start) {
+	const int T = WIN;
+	// Every window row must predict a next token, so the window plus its
+	// trailing target slot has to fit inside the corpus
+	if (start < 0 || start + T >= corpus_idx.GetCount())
+		start = 0;
+	for (int t = 0; t < T; t++)
+		win_tok[t] = corpus_idx[start + t];
+
+	ForwardWindow(win_tok, logits);
+
+	// Cross-entropy of the next token at every position (nanoGPT-style
+	// shifted targets), so the last row is trained for sampling too
+	double loss = 0.0;
+	MiniMat d_logits(T, V);
+	for (int t = 0; t < T; t++) {
+		int target = corpus_idx[start + t + 1];
+		RowSoftmax(logits, t, probs);
+		loss += -log(max(probs(t, target), 1e-12));
+		for (int j = 0; j < V; j++)
+			d_logits(t, j) = probs(t, j);
+		d_logits(t, target) -= 1.0;
+	}
+	for (int t = 0; t < T; t++)
+		for (int j = 0; j < V; j++)
+			d_logits(t, j) /= T;
+
+	last_loss = loss / T;
+	BackwardWindow(win_tok, d_logits);
+	AdamStep();
+	return last_loss;
+}
+
+String MiniTransformerNet::Generate(const String& prompt, int count, double temperature) {
+	const int T = WIN;
+	Vector<int> hist;
+	for (int i = 0; i < prompt.GetCount(); i++) {
+		int idx = vocab.Find(prompt[i]);
+		if (idx < 0)
+			idx = vocab.Find(' ');
+		if (idx >= 0)
+			hist.Add(idx);
+	}
+	if (hist.GetCount() == 0)
+		hist.Add(0);
+
+	String out;
+	for (int n = 0; n < count; n++) {
+		int h = min(hist.GetCount(), T);
+		Vector<int> win(T);
+		// Right-align the recent history in the window; leading padded slots
+		// repeat the oldest available token so positional rows stay in range.
+		int base = hist.GetCount() - h;
+		for (int t = 0; t < T; t++) {
+			int pos = t - (T - h);
+			win[t] = pos < 0 ? hist[base] : hist[base + pos];
+		}
+
+		ForwardWindow(win, logits);
+		RowSoftmax(logits, T - 1, probs);
+
+		// Temperature sampling over the vocabulary
+		double mx = -1e300;
+		for (int j = 0; j < V; j++)
+			mx = max(mx, logits(T - 1, j));
+		double sum = 0.0;
+		Vector<double> cand(V);
+		for (int j = 0; j < V; j++) {
+			cand[j] = exp((logits(T - 1, j) - mx) / max(temperature, 1e-6));
+			sum += cand[j];
+		}
+		double r = Randomf() * sum;
+		int pick = V - 1;
+		for (int j = 0; j < V; j++) {
+			r -= cand[j];
+			if (r <= 0.0) { pick = j; break; }
+		}
+		hist.Add(pick);
+		out += vocab[pick];
+	}
+	return out;
+}
+
+// ---------------------------------------------------------------------------
+// Headless self-test (shared by the console checker and the GUI binary's
+// MINITRANSFORMER_SELFTEST mode)
+// ---------------------------------------------------------------------------
+
+int MiniTransformerSelfTest() {
+	MiniTransformerNet net;
+	net.Build(GetMiniTransformerCorpus());
+	Cout() << "vocab=" << net.V << "  corpus=" << net.corpus.GetCount() << " chars\n";
+
+	const int STEPS = 20000;
+	const double LR0 = 0.01;
+	double first50 = 0, last50 = 0;
+	TimeStop ts;
+	for (int i = 0; i < STEPS; i++) {
+		// Linear decay keeps the late-training loss stable instead of
+		// oscillating around a too-high constant step size
+		net.learning_rate = LR0 * (1.0 - (double)i / STEPS);
+		int max_start = max(0, net.corpus_idx.GetCount() - MiniTransformerNet::WIN - 1);
+		double l = net.TrainStep((int)Random(max_start + 1));
+		if (i < 50)
+			first50 += l;
+		if (i >= STEPS - 50)
+			last50 += l;
+		if (i % 2000 == 999)
+			Cout() << "step " << (i + 1) << "  loss " << l << "\n";
+	}
+	first50 /= 50;
+	last50 /= 50;
+	Cout() << "avg(first50)=" << first50 << "  avg(last50)=" << last50
+	       << "  wall=" << ts.Elapsed() / 1000000.0 << "s\n";
+
+	bool ok_loss = last50 < 1.0 && last50 * 3.0 < first50;
+	Cout() << (ok_loss ? "PASS" : "FAIL") << ": training loss collapses ("
+	       << first50 << " -> " << last50 << ")\n";
+
+	String gen = net.Generate("alice", 120, 0.7);
+	Cout() << "generated: " << gen << "\n";
+
+	// At least one corpus word (length >= 4) must reappear in the sample
+	bool ok_words = false;
+	int start = 0;
+	while (start < net.corpus.GetCount()) {
+		int sp = net.corpus.Find(' ', start);
+		if (sp < 0)
+			sp = net.corpus.GetCount();
+		String w = net.corpus.Mid(start, sp - start);
+		if (w.GetCount() >= 4 && gen.Find(w) >= 0) {
+			ok_words = true;
+			break;
+		}
+		start = sp + 1;
+	}
+	Cout() << (ok_words ? "PASS" : "FAIL") << ": generation reproduces corpus vocabulary\n";
+
+	if (ok_loss && ok_words) {
+		Cout() << "SELFTEST PASSED\n";
+		return 0;
+	}
+	Cout() << "SELFTEST FAILED\n";
+	return 1;
+}

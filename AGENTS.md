@@ -35,3 +35,5 @@ CI is currently disabled during the repository reorganization (commit bdcfaa3): 
 - Ubuntu Linux CUDA Backend & Evaluator Suite (`cuda-evaluator-ci`)
 
 Headless verification runs locally instead: build and execute `src/ConvNetTest` (XOR training, reshape layers, rmsprop, DiffusionModel topology).
+
+The `examples/MiniTransformer` toy (hand-rolled char-level transformer, no engine dispatch) carries its own self-test: `MINITRANSFORMER_SELFTEST=1 ./bin/MiniTransformer` trains ~20k steps and checks that the loss collapses and the sampler reproduces corpus fragments. It runs inside the GUI binary, so a display session must be available; build it with `uppbuilder examples/MiniTransformer --bazaarcore <path-to-BazaarCore> -v`.

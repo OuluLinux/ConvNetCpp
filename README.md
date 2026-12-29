@@ -30,6 +30,7 @@ Examples under [`examples/`](examples/) that come without a gallery screenshot:
 | `DiffusionModel` | A tiny DDPM-style diffusion model that denoises MNIST digits |
 | `GANGallery` | A small GAN gallery: vanilla, conditional, and a 1D toy GAN |
 | `HeteroscedasticUncertainty` | Regression with learned per-point uncertainty (dropout-based) |
+| `MiniTransformer` | Hand-rolled character-level transformer: causal self-attention + FFN with manual backprop and Adam, trained on Alice in Wonderland |
 
 ## Building
 
