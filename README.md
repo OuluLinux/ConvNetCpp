@@ -31,6 +31,7 @@ Examples under [`examples/`](examples/) that come without a gallery screenshot:
 | `GANGallery` | A small GAN gallery: vanilla, conditional, and a 1D toy GAN |
 | `HeteroscedasticUncertainty` | Regression with learned per-point uncertainty (dropout-based) |
 | `MiniTransformer` | Hand-rolled character-level transformer: causal self-attention + FFN with manual backprop and Adam, trained on Alice in Wonderland |
+| `MiniTransformer_Cuda` | The same transformer on an NVIDIA GPU via NVRTC runtime-compiled kernels; verifies fp32-vs-fp64 gradient equivalence, then trains and samples headlessly (~400x the CPU toy's window throughput on a GTX 1060) |
 
 ## Building
 

@@ -1,0 +1,17 @@
+description "MiniTransformer CUDA variant (NVRTC runtime compilation)\377";
+
+uses
+        Core;
+
+options
+        "-I/opt/cuda/include";
+
+link
+        "-L/opt/cuda/lib64 -lnvrtc -lcuda";
+
+file
+        GpuBackend.cpp,
+        GpuBackend.h,
+        RefNet.cpp,
+        RefNet.h,
+        main.cpp;
