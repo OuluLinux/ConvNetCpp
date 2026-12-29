@@ -2,6 +2,15 @@
 
 #include <math.h>
 
+// OpenMP is opportunistic here: MT_PAR_FOR expands to nothing unless the
+// package is compiled with -fopenmp (_OPENMP defined), so default builds stay
+// single-threaded and fully portable across MSVC/clang/gcc.
+#if defined(_OPENMP)
+	#define MT_PAR_FOR _Pragma("omp parallel for schedule(static)")
+#else
+	#define MT_PAR_FOR
+#endif
+
 // ---------------------------------------------------------------------------
 // Corpus + tiny linear-algebra helpers
 // ---------------------------------------------------------------------------
@@ -31,6 +40,7 @@ static MiniMat Trans(const MiniMat& m) {
 // O = A * B   (A: r x c) * (B: c x n) -> O: r x n
 static void MM(const MiniMat& A, const MiniMat& B, MiniMat& O) {
 	O.Zero();
+	MT_PAR_FOR
 	for (int i = 0; i < A.r; i++)
 		for (int k = 0; k < A.c; k++) {
 			double a = A(i, k);
@@ -42,6 +52,7 @@ static void MM(const MiniMat& A, const MiniMat& B, MiniMat& O) {
 
 // gW += X^T * dY   (X: t x m, dY: t x n) -> gW: m x n ; weight-gradient form
 static void GradWT(const MiniMat& X, const MiniMat& dY, MiniMat& gW) {
+	MT_PAR_FOR
 	for (int i = 0; i < X.c; i++)
 		for (int j = 0; j < dY.c; j++) {
 			double s = 0.0;
@@ -54,6 +65,7 @@ static void GradWT(const MiniMat& X, const MiniMat& dY, MiniMat& gW) {
 // dX = dY * W^T   (dY: t x n, W: m x n) -> dX: t x m
 static void MulWT(const MiniMat& dY, const MiniMat& W, MiniMat& dX) {
 	dX.Zero();
+	MT_PAR_FOR
 	for (int i = 0; i < dY.r; i++)
 		for (int j = 0; j < W.r; j++) {
 			double s = 0.0;
@@ -163,6 +175,7 @@ void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logi
 
 	// Causal scaled dot-product attention (scores stored in att, then softmaxed)
 	att.Zero();
+	MT_PAR_FOR
 	for (int t = 0; t < T; t++) {
 		double mx = -1e300;
 		for (int u = 0; u <= t; u++) {
@@ -193,6 +206,7 @@ void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logi
 	}
 
 	// Feed-forward block: h1 = relu(x1*W1 + b1); x2 = x1 + h1*W2 + b2
+	MT_PAR_FOR
 	for (int t = 0; t < T; t++)
 		for (int f = 0; f < FFN; f++) {
 			double s = b1(0, f);
@@ -201,6 +215,7 @@ void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logi
 			pre1(t, f) = s;
 			h1(t, f) = max(0.0, s);
 		}
+	MT_PAR_FOR
 	for (int t = 0; t < T; t++)
 		for (int e = 0; e < DIM; e++) {
 			double s = x1(t, e) + b2(0, e);
@@ -306,6 +321,8 @@ void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d
 	GradWT(x0, dq, gWq);
 	GradWT(x0, dk, gWk);
 	GradWT(x0, dv, gWv);
+	// Left sequential on purpose: a repeated token inside one window would
+	// make two iterations race for the same gWte row.
 	for (int t = 0; t < T; t++)
 		for (int e = 0; e < D; e++) {
 			gWte(tok[t], e) += dx0(t, e);
@@ -349,6 +366,10 @@ double MiniTransformerNet::TrainStep(int start) {
 	// shifted targets), so the last row is trained for sampling too
 	double loss = 0.0;
 	MiniMat d_logits(T, V);
+#ifdef _OPENMP
+	// loss is accumulated across rows, so it needs an explicit reduction
+	#pragma omp parallel for schedule(static) reduction(+:loss)
+#endif
 	for (int t = 0; t < T; t++) {
 		int target = corpus_idx[start + t + 1];
 		RowSoftmax(logits, t, probs);
