@@ -1,0 +1,14 @@
+description "MiniTransformer OpenGL shader-GPGPU variant (headless EGL)\377";
+
+uses
+        Core;
+
+link
+        "-lEGL -lGLESv2";
+
+file
+        ShaderBackend.cpp,
+        ShaderBackend.h,
+        RefNet.cpp,
+        RefNet.h,
+        main.cpp;

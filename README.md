@@ -32,6 +32,7 @@ Examples under [`examples/`](examples/) that come without a gallery screenshot:
 | `HeteroscedasticUncertainty` | Regression with learned per-point uncertainty (dropout-based) |
 | `MiniTransformer` | Hand-rolled character-level transformer: causal self-attention + FFN with manual backprop and Adam, trained on Alice in Wonderland |
 | `MiniTransformer_Cuda` | The same transformer on an NVIDIA GPU via NVRTC runtime-compiled kernels; verifies fp32-vs-fp64 gradient equivalence, then trains and samples headlessly (~400x the CPU toy's window throughput on a GTX 1060) |
+| `MiniTransformer_GL` | The same transformer through classic shader GPGPU: float textures + GLSL ES 3.0 fragment programs + FBOs over a headless EGL context (no X session); same three-stage fp32-vs-fp64 equivalence / convergence / throughput check (~170x the CPU toy on a GTX 1060, Mesa/llvmpipe as software fallback) |
 
 ## Building
 
