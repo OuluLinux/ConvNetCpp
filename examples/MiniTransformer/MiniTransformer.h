@@ -75,8 +75,33 @@ public:
 	Vector<double> grad_norms;             // 11 pre-Adam norms, GRAD_NAMES order
 	bool grads_fresh = false;              // false = grey/stale chips (gen mode)
 	String source_line;                    // which context the numbers describe
+	int sel = -1;                          // highlighted unit (-1 none), click-selected
 
 	void Set(const Vector<double>& stage_, const Vector<double>& gn_, bool fresh_, const String& src_);
+	virtual void Paint(Draw& w);
+	virtual void LeftDown(Point p, dword flags);
+
+	Event<> Pick;                          // fired when the user picks a different unit
+
+private:
+	int bx_[6] = {}, bw_[6] = {}, bt_ = 0, bh_ = 0;   // hit rects recorded by Paint
+	bool laid_ = false;
+};
+
+// Detail view under the pipeline schematic: the tensors behind one clicked
+// unit, drawn as a labeled heat grid (diverging warm/cool scale on the value
+// magnitude) plus a caption line. Empty grids render caption-only.
+class StageInspector : public Ctrl {
+	typedef StageInspector CLASSNAME;
+public:
+	String title;
+	String caption;                        // stats / description line
+	Vector<String> rowlabs;                // one label per row (window tokens etc.)
+	Vector<double> grid;                   // rows * cols values
+	int rows = 0, cols = 0;
+
+	void Set(const String& title_, const String& caption_, const Vector<String>& rl_,
+	         const Vector<double>& g_, int r_, int c_);
 	virtual void Paint(Draw& w);
 };
 
@@ -136,22 +161,29 @@ struct MiniTransformerWindow : public TopWindow {
 	// against its intact baseline.
 	Splitter side_split;              // [control column | panel grid]
 	Ctrl ctrl_col;
-	Label knob_head, learner_label, lr_label, b1_label, b2_label, deg_head, hint_label;
+	Label knob_head, learner_label, lr_label, b1_label, b2_label, deg_head, imp_head;
 	DropList updater_dl;              // weight-update algorithm choice
 	Button reset_button;
 	SliderCtrl lr_slide, b1_slide, b2_slide;
 	Option opt_causal, opt_resid, opt_pos, opt_relu;
+	Option imp_gelu_opt, imp_rope_opt, imp_smooth_opt, imp_sched_opt;
 	void LrSlide();
 	void BetaSlides();
 	void UpdaterChanged();
 	void AblSlide();
+	void ImpSlide();
 	void ResetClick();
 
 	// The panel set lives as one tab; the pipeline map gets its own full-width
 	// tab so the schematic never has to squeeze into a splitter row.
 	TabCtrl pages;
 	FullPane map_host;
+	Splitter pipe_split;                   // [pipeline schematic | stage inspector]
 	PipelineMap pipeline;
+	StageInspector inspector;
+	int pipe_sel = 1;                      // unit shown by the inspector (embed default)
+	void PipePicked();                     // map click -> refresh inspector
+	void FillInspector();                  // copy the picked unit's tensors under lock
 
 	// Resizable layout: outer horizontal splitter (attention grid | rest),
 	// the right side splits vertically into two rows, each row horizontally

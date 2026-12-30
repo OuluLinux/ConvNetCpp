@@ -66,6 +66,15 @@ struct MiniTransformerNet {
 	bool abl_pos_enc     = true;   // off = no positional embedding (orderless bag of syllables)
 	bool abl_relu        = true;   // off = FFN activation replaced by identity (linear collapse)
 
+	// Post-transformer improvements — every one arrived years after the 2017
+	// paper, and each guards forward AND backward like the ablations above.
+	// All default off so the baseline math stays bit-identical.
+	bool imp_gelu         = false; // GELU instead of ReLU in the FFN (BERT/GPT era)
+	bool imp_rope         = false; // RoFormer rotary positions replace learned Wpos (2021)
+	bool imp_label_smooth = false; // mix uniform mass into the CE targets (regularizer)
+	bool imp_lr_schedule  = false; // warmup + cosine decay applied on the base lr
+	double label_epsilon  = 0.1;   // label-smoothing mixing coefficient
+
 	// Parameters
 	MiniMat Wte, Wpos;          // token / positional embeddings, VxD and WINxD
 	MiniMat Wq, Wk, Wv, Wo;     // attention projections, DxD

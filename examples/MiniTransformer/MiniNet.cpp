@@ -246,6 +246,30 @@ static double Xavier(double fan_in, double fan_out) {
 	return sqrt(6.0 / (fan_in + fan_out));
 }
 
+// Exact GELU and its derivative (BERT/GPT-era smooth activation)
+static double GELU(double x) {
+	return 0.5 * x * (1.0 + erf(x * 0.70710678118654752));
+}
+static double DGELU(double x) {
+	double phi = 0.5 * (1.0 + erf(x * 0.70710678118654752));
+	return phi + x * exp(-0.5 * x * x) * 0.39894228040143268;
+}
+
+// RoFormer rotary positions: rotate every 2-dim subspace of each row by an
+// angle proportional to its position, so dot-product scores gain explicit
+// relative-offset structure. inverse=true undoes the rotation (backward).
+static void RopeRotate(MiniMat& m, int T_, int D, bool inverse) {
+	for (int t = 0; t < T_; t++) {
+		for (int i = 0; i + 1 < D; i += 2) {
+			double theta = t * pow(1.0 / 10000.0, (double)i / D);
+			double c = cos(theta), s = inverse ? -sin(theta) : sin(theta);
+			double x = m(t, i), y = m(t, i + 1);
+			m(t, i)     = x * c - y * s;
+			m(t, i + 1) = x * s + y * c;
+		}
+	}
+}
+
 static void RandInit(MiniMat& m, double scale) {
 	for (int i = 0; i < m.r; i++)
 		for (int j = 0; j < m.c; j++)
@@ -310,14 +334,26 @@ void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logi
 	const int T = WIN;
 	const double inv_sqrt_d = 1.0 / sqrt((double)DIM);
 
-	// Token + positional embeddings
+	// Record the processed context: every consumer of the forward caches
+	// (stage stats, GUI inspectors) assumes win_tok describes the SAME window.
+	// TrainStep used to be the only writer, so an untrained instance showed
+	// unset poison ids ("?" labels) in the pipeline inspector.
+	for (int t = 0; t < T && t < tok.GetLength(); t++)
+		win_tok[t] = tok[t];
+
+	// Token + positional embeddings (RoPE replaces the learned table)
+	bool use_wpos = abl_pos_enc && !imp_rope;
 	for (int t = 0; t < T; t++)
 		for (int e = 0; e < DIM; e++)
-			x0(t, e) = Wte(tok[t], e) + (abl_pos_enc ? Wpos(t, e) : 0.0);
+			x0(t, e) = Wte(tok[t], e) + (use_wpos ? Wpos(t, e) : 0.0);
 
 	MM(x0, Wq, q);
 	MM(x0, Wk, k);
 	MM(x0, Wv, v);
+	if (imp_rope) {
+		RopeRotate(q, T, DIM, false);
+		RopeRotate(k, T, DIM, false);
+	}
 
 	// Causal scaled dot-product attention (scores stored in att, then
 	// softmaxed). The causal ablation widens every row to the full window,
@@ -362,7 +398,7 @@ void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logi
 			for (int e = 0; e < DIM; e++)
 				s += x1(t, e) * W1(e, f);
 			pre1(t, f) = s;
-			h1(t, f) = abl_relu ? max(0.0, s) : s;
+			h1(t, f) = imp_gelu ? GELU(s) : (abl_relu ? max(0.0, s) : s);
 		}
 	MT_PAR_FOR
 	for (int t = 0; t < T; t++)
@@ -397,7 +433,12 @@ void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d
 
 	MiniMat dh1(T, FFN);
 	MulWT(dx2, W2, dh1);
-	if (abl_relu)   // identity-activation ablation: derivative never zero
+	if (imp_gelu) {   // scale by the smooth activation's derivative everywhere
+		for (int t = 0; t < T; t++)
+			for (int f = 0; f < FFN; f++)
+				dh1(t, f) *= DGELU(pre1(t, f));
+	}
+	else if (abl_relu)   // identity-activation ablation: derivative never zero
 		for (int t = 0; t < T; t++)
 			for (int f = 0; f < FFN; f++)
 				if (pre1(t, f) <= 0.0)
@@ -449,6 +490,10 @@ void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d
 			dq(t, a) *= inv_sqrt_d;
 			dk(t, a) *= inv_sqrt_d;
 		}
+	if (imp_rope) {   // undo the rotary mixing before flowing into Wq/Wk grads
+		RopeRotate(dq, T, D, true);
+		RopeRotate(dk, T, D, true);
+	}
 
 	// Projection gradients flowing back into the embeddings
 	MiniMat dx0(T, D);
@@ -478,7 +523,8 @@ void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d
 	for (int t = 0; t < T; t++)
 		for (int e = 0; e < D; e++) {
 			gWte(tok[t], e) += dx0(t, e);
-			if (abl_pos_enc)   // Wpos is out of the graph when the ablation is on
+			// Wpos leaves the graph under either positional ablation or RoPE
+			if (abl_pos_enc && !imp_rope)
 				gWpos(t, e) += dx0(t, e);
 		}
 }
@@ -489,6 +535,18 @@ void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d
 // plus the two sliders cover every branch without per-algorithm widgets.
 void MiniTransformerNet::AdamStep() {
 	step_count++;
+	double lr_eff = learning_rate;
+	if (imp_lr_schedule) {
+		// Warmup for the first 200 steps, then cosine decay toward 10% of the
+		// slider's base rate over the next 1800 (the standard transformer recipe)
+		const int warm = 200, horizon = 2000;
+		if (step_count <= warm)
+			lr_eff *= (double)step_count / warm;
+		else {
+			double u = min(1.0, (double)(step_count - warm) / (horizon - warm));
+			lr_eff *= 0.1 + 0.45 * (1.0 + cos(3.14159265358979323846 * u));
+		}
+	}
 	const double beta1 = adam_beta1, beta2 = adam_beta2, eps = 1e-8;
 	const bool bias_corr = updater == UP_ADAM;
 	double c1 = bias_corr ? 1.0 - pow(beta1, step_count) : 1.0;
@@ -502,20 +560,20 @@ void MiniTransformerNet::AdamStep() {
 			switch (updater) {
 			case UP_RMSPROP:
 				vv.d[j] = beta1 * vv.d[j] + (1.0 - beta1) * g.d[j] * g.d[j];
-				p.d[j] -= learning_rate * g.d[j] / (sqrt(vv.d[j]) + eps);
+				p.d[j] -= lr_eff * g.d[j] / (sqrt(vv.d[j]) + eps);
 				break;
 			case UP_SGD_MOM:
 				m.d[j] = beta1 * m.d[j] + g.d[j];
-				p.d[j] -= learning_rate * m.d[j];
+				p.d[j] -= lr_eff * m.d[j];
 				break;
 			case UP_ADAGRAD:
 				vv.d[j] += g.d[j] * g.d[j];
-				p.d[j] -= learning_rate * g.d[j] / (sqrt(vv.d[j]) + eps);
+				p.d[j] -= lr_eff * g.d[j] / (sqrt(vv.d[j]) + eps);
 				break;
 			default:   // UP_ADAM
 				m.d[j]  = beta1 * m.d[j]  + (1.0 - beta1) * g.d[j];
 				vv.d[j] = beta2 * vv.d[j] + (1.0 - beta2) * g.d[j] * g.d[j];
-				p.d[j] -= learning_rate * (m.d[j] / c1) / (sqrt(vv.d[j] / c2) + eps);
+				p.d[j] -= lr_eff * (m.d[j] / c1) / (sqrt(vv.d[j] / c2) + eps);
 				break;
 			}
 			g.d[j] = 0.0;
@@ -542,13 +600,19 @@ double MiniTransformerNet::TrainStep(int start) {
 	// loss is accumulated across rows, so it needs an explicit reduction
 	#pragma omp parallel for schedule(static) reduction(+:loss)
 #endif
+	const double ls = imp_label_smooth ? label_epsilon : 0.0;
+	const double lv = ls / V;   // uniform mass per vocab entry
 	for (int t = 0; t < T; t++) {
 		int target = corpus_idx[start + t + 1];
 		RowSoftmax(logits, t, probs);
-		loss += -log(max(probs(t, target), 1e-12));
-		for (int j = 0; j < V; j++)
-			d_logits(t, j) = probs(t, j);
-		d_logits(t, target) -= 1.0;
+		double lsum = 0.0;
+		for (int j = 0; j < V; j++) {
+			d_logits(t, j) = probs(t, j) - lv;
+			lsum += log(max(probs(t, j), 1e-12));
+		}
+		d_logits(t, target) -= 1.0 - ls;
+		// smoothed CE: (1-e)*NLL + e*uniform-NLL (both terms vanish at e=0)
+		loss += (1.0 - ls) * (-log(max(probs(t, target), 1e-12))) - lv * lsum;
 	}
 	for (int t = 0; t < T; t++)
 		for (int j = 0; j < V; j++)
@@ -636,6 +700,23 @@ int MiniTransformerSelfTest() {
 	net.Build(GetMiniTransformerCorpus());
 	Cout() << "vocab=" << net.V << " tokens"
 	       << "  corpus=" << net.corpus_idx.GetCount() << " tokens\n";
+
+	// ForwardWindow must record the window it processed into win_tok — every
+	// cache consumer (stage stats, GUI inspectors) assumes they describe the
+	// same context. Regression guard for the unset-poison "?"-label bug.
+	{
+		Vector<int> w(MiniTransformerNet::WIN);
+		for (int t = 0; t < w.GetLength(); t++)
+			w[t] = t % net.V;
+		MiniMat lg(MiniTransformerNet::WIN, net.V);
+		net.ForwardWindow(w, lg);
+		for (int t = 0; t < w.GetLength(); t++)
+			if (net.win_tok[t] != w[t]) {
+				Cout() << "SELFTEST FAIL: win_tok[" << t << "]=" << net.win_tok[t]
+				       << " expected " << w[t] << "\n";
+				return 1;
+			}
+	}
 
 	const int STEPS = 20000;
 	const double LR0 = 0.01;

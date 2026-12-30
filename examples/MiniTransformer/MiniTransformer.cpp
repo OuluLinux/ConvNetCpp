@@ -390,6 +390,13 @@ void PipelineMap::Paint(Draw& d) {
 		bx[i] = x;
 		x += bw[i] + gap;
 	}
+	for (int i = 0; i < 6; i++) {   // remember block hit-rects for LeftDown
+		bx_[i] = bx[i];
+		bw_[i] = bw[i];
+	}
+	bt_ = bt;
+	bh_ = bh;
+	laid_ = true;
 	double smax = 1e-12;
 	for (int i = 0; i < stage.GetCount(); i++)
 		smax = std::max(smax, stage[i]);
@@ -452,7 +459,12 @@ void PipelineMap::Paint(Draw& d) {
 		if (stat_idx[i] >= 0 && stat_idx[i] < stage.GetCount())
 			fill = tint(BLUTINT, 5, 0.25 + 0.75 * DClamp(stage[stat_idx[i]] / smax, 0, 1));
 		d.DrawRect(bx[i], bt, bw[i], bh, fill);
-		BoxAt(d, bx[i], bt, bw[i], bh, Color(120, 130, 150));
+		if (i == sel) {   // picked unit: double dark frame
+			BoxAt(d, bx[i], bt, bw[i], bh, Color(30, 50, 120));
+			BoxAt(d, bx[i] + 2, bt + 2, bw[i] - 4, bh - 4, Color(90, 110, 170));
+		}
+		else
+			BoxAt(d, bx[i], bt, bw[i], bh, Color(120, 130, 150));
 		d.DrawText(bx[i] + 4, bt + 3, blks[i].name, blk_f, ink);
 		for (int li = 0; li < blks[i].nline; li++)
 			d.DrawText(bx[i] + 4, bt + 15 + li * 11, blks[i].lines[li], sub_f, Color(90, 90, 100));
@@ -622,6 +634,83 @@ void TokenPane::Paint(Draw& d) {
 	FrameBox(d, sz);
 }
 
+// ---------------------------------------------------------------------------
+// PipelineMap interaction + StageInspector
+// ---------------------------------------------------------------------------
+
+void PipelineMap::LeftDown(Point p, dword flags) {
+	if (!laid_)
+		return;
+	for (int i = 0; i < 6; i++) {
+		if (p.x >= bx_[i] && p.x < bx_[i] + bw_[i] && p.y >= bt_ && p.y < bt_ + bh_) {
+			if (sel != i) {
+				sel = i;
+				Refresh();
+				Pick();
+			}
+			return;
+		}
+	}
+}
+
+void StageInspector::Set(const String& title_, const String& caption_, const Vector<String>& rl_,
+                         const Vector<double>& g_, int r_, int c_) {
+	title = title_;
+	caption = caption_;
+	VCopy(rowlabs, rl_);
+	VCopy(grid, g_);
+	rows = r_;
+	cols = c_;
+	Refresh();
+}
+
+void StageInspector::Paint(Draw& d) {
+	Size sz = GetSize();
+	int W = sz.cx, H = sz.cy;
+	const int m = 8, gut = 36;             // left gutter for row labels
+	Font t_f = SansSerifZ(10), s_f = SansSerifZ(8);
+	d.DrawText(m, 4, title, t_f, Black());
+	if (!caption.IsEmpty())
+		d.DrawText(m, 4 + t_f.GetHeight(), caption, s_f, DkBlue());
+	if (rows <= 0 || cols <= 0) {
+		FrameBox(d, sz);
+		return;
+	}
+	double maxabs = 1e-12;
+	for (int i = 0; i < grid.GetCount(); i++)
+		maxabs = std::max(maxabs, abs(grid[i]));
+	int gy = 4 + t_f.GetHeight() + s_f.GetHeight() + 6;
+	int avail_h = H - gy - m;
+	int cw = max(3, (W - 2 * m - gut) / cols);
+	int ch = max(4, min(avail_h / rows, 26));
+	int y0 = gy + max(0, (avail_h - rows * ch) / 2);
+	// Quantized diverging scale: warm = positive, cool = negative (Color has
+	// no component accessors here, so palettes replace lerp math).
+	static const Color WARM[5] = {
+		Color(253, 244, 235), Color(250, 224, 197), Color(244, 196, 148), Color(233, 160, 96), Color(206, 116, 48)
+	};
+	static const Color COOL[5] = {
+		Color(238, 243, 250), Color(214, 226, 243), Color(185, 204, 233), Color(150, 178, 219), Color(104, 140, 194)
+	};
+	for (int r = 0; r < rows; r++) {
+		int y = y0 + r * ch;
+		if (y > H || y + ch < 0)
+			continue;
+		String lab = r < rowlabs.GetCount() ? rowlabs[r] : String();
+		if (!lab.IsEmpty()) {
+			int tw = GetTextSize(lab, s_f).cx;
+			d.DrawText(m + gut - 4 - min(tw, gut - 4), y + max(0, (ch - s_f.GetHeight()) / 2), lab, s_f, Color(90, 90, 100));
+		}
+		for (int c = 0; c < cols; c++) {
+			double v = grid[r * cols + c];
+			int ti = int(DClamp(abs(v) / maxabs, 0, 0.999) * 5);
+			Color fill = v > 0 ? WARM[ti] : (v < 0 ? COOL[ti] : White());
+			d.DrawRect(m + gut + c * cw, y, cw - 1, ch - 1, fill);
+		}
+	}
+	FrameBox(d, sz);
+}
+
 
 MiniTransformerWindow::MiniTransformerWindow() {
 	Sizeable().Zoomable();
@@ -675,10 +764,18 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	ctrl_col.Add(opt_resid.LeftPos(6).TopPos(236));
 	ctrl_col.Add(opt_pos.LeftPos(6).TopPos(258));
 	ctrl_col.Add(opt_relu.LeftPos(6).TopPos(280));
-	hint_label.SetLabel("checked = feature on");
-	ctrl_col.Add(hint_label.LeftPos(6).TopPos(304));
+	imp_head.SetLabel("improve (post-transformer):");
+	ctrl_col.Add(imp_head.LeftPos(6).TopPos(302));
+	imp_gelu_opt.SetLabel("GELU activation");
+	imp_rope_opt.SetLabel("RoPE positions");
+	imp_smooth_opt.SetLabel("label smoothing");
+	imp_sched_opt.SetLabel("lr warmup+decay");
+	ctrl_col.Add(imp_gelu_opt.LeftPos(6).TopPos(320));
+	ctrl_col.Add(imp_rope_opt.LeftPos(6).TopPos(342));
+	ctrl_col.Add(imp_smooth_opt.LeftPos(6).TopPos(364));
+	ctrl_col.Add(imp_sched_opt.LeftPos(6).TopPos(386));
 	reset_button.SetLabel("Reset weights");
-	ctrl_col.Add(reset_button.HSizePosZ(6, 6).TopPos(326, 26));
+	ctrl_col.Add(reset_button.HSizePosZ(6, 6).TopPos(412, 26));
 
 	// Hover tips (Ctrl::Tip feeds this build's global tooltip system)
 	updater_dl.Tip("Weight-update algorithm applied by every TrainStep. beta1 doubles as RMSProp's decay / SGD's momentum; beta2 is Adam-only.");
@@ -689,6 +786,10 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	opt_resid.Tip("ON = residual connections (x0->x1 and x1->x2). OFF removes both skip paths; optimization gets much harder on this tiny net.");
 	opt_pos.Tip("ON = positional embeddings. OFF turns the model into an orderless bag of syllables — grammar collapses.");
 	opt_relu.Tip("ON = ReLU in the feed-forward block. OFF stacks two linear maps that collapse to one — shows why the nonlinearity matters.");
+	imp_gelu_opt.Tip("Smooth GELU activation instead of ReLU in the feed-forward block (BERT/GPT era) — gradient everywhere, slightly gentler convergence.");
+	imp_rope_opt.Tip("RoFormer rotary positions (2021) replace the learned positional table: relative offsets enter the Q/K geometry directly; length generalization improves.");
+	imp_smooth_opt.Tip("Mix 10% uniform mass into the cross-entropy targets — a classic regularization against overconfident logits.");
+	imp_sched_opt.Tip("LR warmup (200 steps) then cosine decay toward 10% of the slider's base rate — the standard transformer training recipe.");
 	reset_button.Tip("Stop training, re-initialize all weights and optimizer moments, clear the loss history. Hyperparameters and ablations stay as set.");
 
 	lr_slide.MinMax(0, 500);      lr_slide.SetData(100);    lr_slide <<= THISBACK(LrSlide);
@@ -699,8 +800,12 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	opt_resid.Set(1);             opt_resid <<= THISBACK(AblSlide);
 	opt_pos.Set(1);               opt_pos <<= THISBACK(AblSlide);
 	opt_relu.Set(1);              opt_relu <<= THISBACK(AblSlide);
+	imp_gelu_opt <<= THISBACK(ImpSlide);
+	imp_rope_opt <<= THISBACK(ImpSlide);
+	imp_smooth_opt <<= THISBACK(ImpSlide);
+	imp_sched_opt <<= THISBACK(ImpSlide);
 	reset_button << THISBACK(ResetClick);
-	LrSlide();                    BetaSlides();             UpdaterChanged();   AblSlide();
+	LrSlide();                    BetaSlides();             UpdaterChanged();   AblSlide();    ImpSlide();
 
 	side_split.Horz(ctrl_col, hsplit_grid);
 	side_split.SetPos(1500);               // ~15% controls column
@@ -715,8 +820,13 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	// page contents hang off the window with real HSizePos/VSizePos anchors
 	// (so they track window resizes natively) and PageChanged flips their
 	// visibility, which is also what makes the schematic pane full-bleed.
-	pipeline.title = "train/eval pipeline — live stage stats & pre-Adam grad norms";
-	map_host.Put(pipeline);
+	pipeline.title = "train/eval pipeline — live stage stats & pre-Adam grad norms; click a unit to inspect its tensors";
+	pipe_split.Vert(pipeline, inspector);
+	pipe_split.SetPos(5600);               // schematic gets the larger share
+	pipe_split.SetMinPixels(0, 210);       // chips need their band back
+	map_host.Put(pipe_split);
+	pipeline.Pick = THISBACK(PipePicked);
+	pipeline.sel = pipe_sel;
 	pages.Add("Panels");
 	pages.Add("Pipeline map");
 	pages.WhenSet = THISBACK(PageChanged);
@@ -788,6 +898,7 @@ void MiniTransformerWindow::Init() {
 	InspectPass();
 	lock.Leave();
 	PublishSnap();
+	FillInspector();   // prime the unit-detail view (embed selected by default)
 	loss_hist.Clear();
 	loss_pub = 0;
 
@@ -991,6 +1102,79 @@ void MiniTransformerWindow::PageChanged() {
 	side_split.Show(!map);
 }
 
+// Pipeline-map click -> repoint the inspector at the picked unit.
+void MiniTransformerWindow::PipePicked() {
+	pipe_sel = pipeline.sel;
+	FillInspector();
+}
+
+// Copy the tensors behind one schematic unit (under lock) into the inspector.
+// Grid per unit: tokens -> window labels only, embed -> x0, attention -> att,
+// feed-forward -> h1, head -> probs, loss -> scalar caption only.
+void MiniTransformerWindow::FillInspector() {
+	static const char* UNAMES[6] = { "tokens", "embed", "attention", "feed-forward", "head", "loss" };
+	const int T = MiniTransformerNet::WIN;
+	String ttl = String(UNAMES[pipe_sel]) + " — ";
+	String cap;
+	Vector<String> rl;
+	Vector<double> g;
+	int r = 0, c = 0;
+	lock.Enter();
+	// Every tensor unit rows over the same window positions, so the token
+	// labels apply to all of them, not just the tokens unit.
+	rl.SetCount(T);
+	for (int t = 0; t < T; t++)
+		rl[t] = net.win_tok[t] >= 0 && net.win_tok[t] < snap_vocab_names.GetCount()
+		      ? PrettyTok(snap_vocab_names[net.win_tok[t]]) : "?";
+	switch (pipe_sel) {
+	case 0:
+		cap = "inspect/sample window (" + IntStr(T) + " tokens): ";
+		for (int t = 0; t < T; t++)
+			cap += (t ? " " : "") + rl[t];
+		break;
+	case 1:
+		r = T; c = MiniTransformerNet::DIM;
+		g.SetCount(r * c);
+		for (int i = 0; i < r; i++)
+			for (int j = 0; j < c; j++)
+				g[i * c + j] = net.x0(i, j);
+		cap = String("x0 = token embedding") + (net.imp_rope ? " (RoPE rotates q/k downstream)" : "")
+		    + ", " + IntStr(r) + " x " + IntStr(c) + ", rms " + FN(MatRMS(net.x0), 3);
+		break;
+	case 2:
+		r = T; c = T;
+		g.SetCount(r * c);
+		for (int i = 0; i < r; i++)
+			for (int j = 0; j < c; j++)
+				g[i * c + j] = net.att(i, j);
+		cap = Format("causal attention rows=query cols=key (dark upper-right = masked), %d x %d", r, c);
+		break;
+	case 3:
+		r = T; c = MiniTransformerNet::FFN;
+		g.SetCount(r * c);
+		for (int i = 0; i < r; i++)
+			for (int j = 0; j < c; j++)
+				g[i * c + j] = net.h1(i, j);
+		cap = String("h1 = post-activation hidden states, ") + IntStr(r) + " x " + IntStr(c)
+		    + ", rms " + FN(MatRMS(net.h1), 3);
+		break;
+	case 4:
+		r = T; c = net.V;
+		g.SetCount(r * c);
+		for (int i = 0; i < r; i++)
+			for (int j = 0; j < c; j++)
+				g[i * c + j] = net.probs(i, j);
+		cap = Format("next-token probabilities, %d x %d (each row sums to 1)", r, c);
+		break;
+	case 5:
+		cap = String("mean cross-entropy over the ") + IntStr(T) + " shifted targets — last loss "
+		    + FN(net.last_loss, 4) + ", steps " + IntStr(net.step_count);
+		break;
+	}
+	lock.Leave();
+	inspector.Set(ttl, cap, rl, g, r, c);
+}
+
 // UI-thread publisher: copies the locked snapshots into the widgets.
 void MiniTransformerWindow::PublishSnap() {
 	Vector<double> att, probs, norms, stage;
@@ -1095,6 +1279,7 @@ void MiniTransformerWindow::PublishSnap() {
 	for (int i = 0; i < hist_tail.GetCount(); i++)
 		loss_curve.Add(hist_tail[i]);
 
+	FillInspector();   // keep the picked unit's grid live while values change
 	RefreshStatus();
 }
 
@@ -1172,10 +1357,20 @@ void MiniTransformerWindow::AblSlide() {
 	RefreshStatus();
 }
 
+void MiniTransformerWindow::ImpSlide() {
+	lock.Enter();
+	net.imp_gelu         = imp_gelu_opt.Get() != 0;
+	net.imp_rope         = imp_rope_opt.Get() != 0;
+	net.imp_label_smooth = imp_smooth_opt.Get() != 0;
+	net.imp_lr_schedule  = imp_sched_opt.Get() != 0;
+	lock.Leave();
+	RefreshStatus();
+}
+
 void MiniTransformerWindow::RefreshStatus() {
 	double loss;
 	bool stp;
-	bool ac, ar, ap, al;
+	bool ac, ar, ap, al, ig, ir, il, is;
 	lock.Enter();
 	loss = net.last_loss;
 	stp = stopped;
@@ -1183,6 +1378,10 @@ void MiniTransformerWindow::RefreshStatus() {
 	ar = net.abl_residual;
 	ap = net.abl_pos_enc;
 	al = net.abl_relu;
+	ig = net.imp_gelu;
+	ir = net.imp_rope;
+	il = net.imp_label_smooth;
+	is = net.imp_lr_schedule;
 	lock.Leave();
 	String msg = "loss " + FN(loss, 4) + "   steps " + IntStr(loss_hist.GetCount())
 	           + (stp ? "   [idle]" : "");
@@ -1193,6 +1392,13 @@ void MiniTransformerWindow::RefreshStatus() {
 	if (!al) deg += " linear-ffn";
 	if (!deg.IsEmpty())
 		msg += "   [degraded:" + deg + "]";
+	String enh;
+	if (ig) enh += " gelu";
+	if (ir) enh += " rope";
+	if (il) enh += " smooth";
+	if (is) enh += " schedule";
+	if (!enh.IsEmpty())
+		msg += "   [enhanced:" + enh + "]";
 	status_label.SetText(msg);
 }
 
