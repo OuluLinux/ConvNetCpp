@@ -130,19 +130,50 @@ void BarList::Paint(Draw& d) {
 		FrameBox(d, sz);
 		return;
 	}
-	int name_w = 64, val_w = 44;
+	// Wrap the caption into as many lines as it needs at this pane width so
+	// narrow splitter positions never clip it; the rows start below the block.
+	Vector<String> cap_lines;
+	if (!caption.IsEmpty()) {
+		String line;
+		int i = 0;
+		while (i <= caption.GetCount()) {
+			int j = caption.Find(i, ' ');
+			if (j < 0)
+				j = caption.GetCount();
+			String word = caption.Mid(i, j - i);
+			String cand = line;
+			cand += word;
+			if (!line.IsEmpty() && GetTextSize(cand, fnt).cx > sz.cx - 12) {
+				cap_lines.Add(line);
+				line = String();
+				continue;
+			}
+			line = cand;
+			if (j >= caption.GetCount())
+				break;
+			i = j + 1;
+		}
+		if (!line.IsEmpty())
+			cap_lines.Add(line);
+	}
+	int name_w = 64, val_w = 56;
 	int bar_x = name_w + 4;
-	int bar_w = sz.cx - bar_x - val_w - 6;
-	int row_h = (sz.cy - y - (caption.IsEmpty() ? 4 : 18)) / cnt;
+	int bar_w = sz.cx - bar_x - val_w - 10;
+	int rows_y = cap_lines.IsEmpty() ? y : y + cap_lines.GetCount() * 12 + 3;
+	int row_h = (sz.cy - rows_y - 4) / cnt;
 	if (row_h > 16)
 		row_h = 16;
 	for (int i = 0; i < cnt; i++) {
-		int ry = y + (caption.IsEmpty() ? 0 : 16) + i * row_h;
+		int ry = rows_y + i * row_h;
 		if (ry + row_h > sz.cy)
 			break;
 		bool hot = i == hi;
 		if (hot)
-			d.DrawRect(Rect(0, ry - 1, sz.cx, row_h + 1), Color(222, 240, 218));
+			// Plain-int overload: (x, y, cx, cy). NOT Rect(x, y, cx, cy) —
+			// the four-int Rect constructor takes corner coordinates
+			// (left, top, right, bottom), which silently draws an inverted
+			// band from just under the title down to the hot row.
+			d.DrawRect(0, ry - 1, sz.cx, row_h + 1, Color(222, 240, 218));
 		d.DrawText(4, ry + (row_h - 10) / 2, names[i], fnt, hot ? DkGreen() : Black());
 		double v = vals[i];
 		int bw = (int)(v / vmax * bar_w);
@@ -157,9 +188,9 @@ void BarList::Paint(Draw& d) {
 		}
 		d.DrawText(bar_x + bar_w + 6, ry + (row_h - 10) / 2, vs, fnt, Gray());
 	}
-	// Caption last so no row highlight can paint over it
-	if (!caption.IsEmpty())
-		d.DrawText(6, title.IsEmpty() ? 4 : 20, caption, fnt, DkBlue());
+	// Caption lines (drawn after the rows so highlights never cover text)
+	for (int i = 0; i < cap_lines.GetCount(); i++)
+		d.DrawText(6, y + i * 12, cap_lines[i], fnt, DkBlue());
 	FrameBox(d, sz);
 }
 
@@ -247,6 +278,59 @@ void LossCurve::Paint(Draw& d) {
 }
 
 // ---------------------------------------------------------------------------
+// TextPanel
+// ---------------------------------------------------------------------------
+
+void TextPanel::Set(const String& s) {
+	body = s;
+	Refresh();
+}
+
+void TextPanel::Paint(Draw& d) {
+	Size sz = GetSize();
+	d.DrawRect(sz, White());
+	Font fnt = SansSerifZ(9);
+	int t = 4;
+	if (!title.IsEmpty()) {
+		d.DrawText(4, 3, title, SansSerifZ(11), Black());
+		t = 20;
+	}
+	// Greedy word wrap into the panel body; oversized bodies keep their
+	// first fitting lines plus an overflow marker rather than silently
+	// clipping mid-word.
+	int lh = 12;
+	int maxw = sz.cx - 12;
+	int maxlines = max(1, (sz.cy - t - 6) / lh);
+	Vector<String> lines;
+	String line;
+	for (int i = 0; i <= body.GetCount(); i++) {
+		char ch = i < body.GetCount() ? body[i] : '\n';
+		if (ch == '\n') {
+			if (!line.IsEmpty()) { lines.Add(line); line = ""; }
+			lines.Add("");   // keep blank source lines
+			continue;
+		}
+		String cand = line;
+		cand += ch;
+		if (GetTextSize(cand, fnt).cx <= maxw || line.IsEmpty())
+			line = cand;
+		else {
+			lines.Add(line);
+			line = "";
+			line += ch;
+		}
+	}
+	if (!line.IsEmpty())
+		lines.Add(line);
+	int shown = min(lines.GetCount(), maxlines);
+	for (int i = 0; i < shown; i++)
+		d.DrawText(6, t + i * lh, lines[i], fnt, Color(40, 40, 46));
+	if (lines.GetCount() > shown)
+		d.DrawText(6, t + shown * lh, "...(" + IntStr(lines.GetCount() - shown) + " more lines)", fnt, Gray());
+	FrameBox(d, sz);
+}
+
+// ---------------------------------------------------------------------------
 // MiniTransformerWindow
 // ---------------------------------------------------------------------------
 
@@ -280,29 +364,35 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	running = false;
 	stopped = true;
 
-	const int MAIN_BOT = CTRL_H - 96;   // bottom strip holds status + controls
-	const int W_ATTN = 470;
-	const int W_MID = 300;
-	const int W_RIGHT = CTRL_W - 8 - W_ATTN - W_MID - 16;
-	const int X_MID = 8 + W_ATTN;
-	const int X_RIGHT = 8 + W_ATTN + W_MID;
-
-	attn_grid.title = "causal self-attention — inspect window (tokens along both axes)";
-	next_dist.title = "next-token distribution";
+	attn_grid.title = "causal self-attention (rows=query, cols=key, dark=masked)";
+	next_dist.title = "next-token prediction";
 	grad_bars.title = "gradient norms (pre-Adam)";
 	loss_curve.title = "training loss";
+	log_panel.title = "output";
 
-	Add(attn_grid.LeftPos(4, W_ATTN).TopPos(4, MAIN_BOT - 4));
-	Add(loss_curve.LeftPos(X_MID, W_MID).TopPos(4, (MAIN_BOT - 12) / 2));
-	Add(next_dist.LeftPos(X_MID, W_MID).TopPos((MAIN_BOT - 12) / 2 + 8, (MAIN_BOT - 12) / 2));
-	Add(grad_bars.LeftPos(X_RIGHT, W_RIGHT).TopPos(4, (MAIN_BOT - 12) / 2));
-	Add(log.LeftPos(X_RIGHT, W_RIGHT).TopPos((MAIN_BOT - 12) / 2 + 8, (MAIN_BOT - 12) / 2));
+	// Resizable layout (same idiom family as PuckWorld's anchors): the grid
+	// area is one outer horizontal splitter keeping the attention heatmap on
+	// the left at 45% by default; its right pane splits vertically into two
+	// rows, each row horizontally into its two panels. Every handle is
+	// draggable, and everything reflows when the window resizes.
+	hsplit_grid.Horz(attn_grid, vsplit_rows);
+	vsplit_rows.Vert(hsplit_top, hsplit_bot);
+	hsplit_top.Horz(loss_curve, grad_bars);
+	hsplit_bot.Horz(next_dist, log_panel);
+	hsplit_grid.SetPos(4500);               // permillage: 45% attention width
+	hsplit_grid.SetMinPixels(0, 340);       // the heatmap needs gutter room
+	vsplit_rows.SetPos(5000);
+	hsplit_top.SetPos(5000);
+	hsplit_bot.SetPos(6000);              // prediction bars get the wider share so captions fit
+	Add(hsplit_grid.HSizePos().VSizePos(4, 84));   // reserve 84px bottom strip
 
-	Add(status_label.LeftPos(6).TopPos(CTRL_H - 52));
-	Add(prompt_edit.LeftPos(6, 240).TopPos(CTRL_H - 28, 24));
-	Add(train_button.LeftPos(256, 70).TopPos(CTRL_H - 28, 24));
-	Add(stop_button.LeftPos(332, 70).TopPos(CTRL_H - 28, 24));
-	Add(generate_button.LeftPos(408, 96).TopPos(CTRL_H - 28, 24));
+	// Bottom control strip glued to the window's bottom edge — PuckWorld's
+	// BottomPos(bottom-margin, height) idiom, so it tracks any resize.
+	Add(status_label.LeftPos(6).BottomPos(52, 22));
+	Add(prompt_edit.LeftPos(6, 240).BottomPos(20, 26));
+	Add(train_button.LeftPos(256, 70).BottomPos(20, 26));
+	Add(stop_button.LeftPos(332, 70).BottomPos(20, 26));
+	Add(generate_button.LeftPos(408, 96).BottomPos(20, 26));
 
 	train_button.SetLabel("Train");
 	stop_button.SetLabel("Stop");
@@ -320,9 +410,11 @@ void MiniTransformerWindow::Init() {
 	String src = GetMiniTransformerCorpusSource();
 	status_label.SetText(Format("corpus=%s, %d windows — press Train", src,
 	                            net.corpus_idx.GetCount() - MiniTransformerNet::WIN));
-	log.Set(Format("Training dataset (%s)\nfound %d tokens:\n%s\n\n"
+	log_panel.Set(Format("Training dataset (%s)\nfound %d tokens:\n%s\n\n"
 	               "Press Train to start; the panels follow a fixed inspect window\n"
-	               "so you can watch attention sharpen while training proceeds.",
+	               "so you can watch attention sharpen while training proceeds.\n"
+	               "Press Generate to sample text — the heatmap and prediction panel\n"
+	               "then switch to showing the generated context.",
 	               src, net.V, TokensView(net.vocab)));
 
 	// Cache token names once for the snapshot widgets
@@ -485,19 +577,63 @@ void MiniTransformerWindow::InspectPass() {
 	for (int j = 0; j < net.V; j++)
 		snap_probs[j] = net.probs(T - 1, j);
 	snap_target = net.corpus_idx[T];
+	snap_source = 0;   // training inspect window (corpus truth available)
+}
+
+// Fills the display snapshots from the tail of a generated sequence so the
+// heatmap and prediction panel show what the sampler actually saw. Must hold
+// lock. No corpus truth exists for sampled text, so snap_target is the last
+// picked token purely as a marker, and snap_source == 1 tells PublishSnap to
+// caption accordingly.
+void MiniTransformerWindow::FillGenSnapshot(const Vector<int>& hist, const String& prompt) {
+	const int T = SNAP_WIN;
+	if (hist.GetCount() == 0)
+		return;
+	int h = min(hist.GetCount(), T);
+	Vector<int> iwin(T);
+	// Right-align the recent history exactly like Generate does; leading
+	// padded slots repeat the oldest available token.
+	int base = hist.GetCount() - h;
+	for (int t = 0; t < T; t++) {
+		int pos = t - (T - h);
+		iwin[t] = pos < 0 ? hist[base] : hist[base + pos];
+	}
+	net.ForwardWindow(iwin, net.logits);
+	// Softmax of the final row
+	double mx = -1e300, sum = 0.0;
+	for (int j = 0; j < net.V; j++)
+		mx = max(mx, net.logits(T - 1, j));
+	snap_probs.SetCount(net.V);
+	for (int j = 0; j < net.V; j++) {
+		snap_probs[j] = exp(net.logits(T - 1, j) - mx);
+		sum += snap_probs[j];
+	}
+	for (int j = 0; j < net.V; j++)
+		snap_probs[j] /= sum;
+
+	snap_att.SetCount(T * T);
+	for (int i = 0; i < T * T; i++)
+		snap_att[i] = net.att.d[i];
+	VCopy(snap_win, iwin);
+	snap_target = hist.GetCount() ? hist[hist.GetCount() - 1] : -1;
+	snap_gen_prompt = prompt;
+	snap_source = 1;
 }
 
 // UI-thread publisher: copies the locked snapshots into the widgets.
 void MiniTransformerWindow::PublishSnap() {
 	Vector<double> att, probs, norms;
 	Vector<int> win;
-	int target;
+	int target, source;
+	String gen_prompt;
 	lock.Enter();
 	VCopy(att, snap_att);
 	VCopy(win, snap_win);
 	VCopy(probs, snap_probs);
 	VCopy(norms, snap_grad_norms);
 	target = snap_target;
+	source = snap_source;
+	gen_prompt = snap_gen_prompt;
 	Vector<double> hist_tail;
 	for (int i = loss_pub; i < loss_hist.GetCount(); i++)
 		hist_tail.Add(loss_hist[i]);
@@ -512,7 +648,11 @@ void MiniTransformerWindow::PublishSnap() {
 		attn_grid.Set(att, SNAP_WIN, labs);
 	}
 
-	// Next-token bars: top entries of the final-row distribution
+	// Next-token bars: top entries of the final-row distribution. The caption
+	// spells out input vs output so the panel reads unambiguously: what the
+	// context ends with, what the model predicts, and (training mode) what
+	// the corpus actually continues with. The highlighted row is the corpus
+	// ground truth in training mode, the last sampled token while generating.
 	if (probs.GetCount() > 0) {
 		Vector<int> ord;
 		for (int j = 0; j < probs.GetCount(); j++)
@@ -522,20 +662,39 @@ void MiniTransformerWindow::PublishSnap() {
 		Vector<String> names;
 		Vector<double> vals;
 		int hi = -1;
+		bool target_shown = false;
 		for (int i = 0; i < keep; i++) {
 			// Trim the long tail of negligible tokens so the panel stays tidy
 			if (i >= 6 && probs[ord[i]] < 0.01)
 				break;
 			names.Add(PrettyTok(snap_vocab_names[ord[i]]));
 			vals.Add(probs[ord[i]]);
-			if (ord[i] == target)
+			if (ord[i] == target) {
 				hi = i;
+				target_shown = true;
+			}
 		}
+		// The marked token is the point of the panel — if the top-tail cut
+		// hid it (the corpus truth can rank deep while training), append it
+		// below with its real probability instead of leaving no highlight.
+		if (!target_shown && target >= 0) {
+			names.Add(PrettyTok(snap_vocab_names[target]));
+			vals.Add(target < probs.GetCount() ? probs[target] : 0.0);
+			hi = names.GetCount() - 1;
+		}
+		auto tokname = [&](int id) -> String {
+			return id >= 0 && id < snap_vocab_names.GetCount() ? PrettyTok(snap_vocab_names[id]) : "?";
+		};
 		int wl = win.GetCount() ? win[win.GetCount() - 1] : -1;
-		String last_tok = wl >= 0 && wl < snap_vocab_names.GetCount() ? PrettyTok(snap_vocab_names[wl]) : "?";
-		String tgt_tok = target >= 0 && target < snap_vocab_names.GetCount()
-		                 ? PrettyTok(snap_vocab_names[target]) : "?";
-		String cap = "after \"" + last_tok + "\"  ->  actual next: \"" + tgt_tok + "\"";
+		String cap;
+		if (source == 1)
+			cap = "sampling \"" + gen_prompt + "\": context = tail of the sample;"
+			    + " marked = last pick \"" + tokname(target) + "\"";
+		else {
+			String model_top = keep ? names[0] : "?";
+			cap = "input ends \"" + tokname(wl) + "\"  |  model predicts \"" + model_top
+			    + "\"  |  corpus continues \"" + tokname(target) + "\"";
+		}
 		next_dist.Set(names, vals, hi, cap, keep ? vals[0] : 1.0);
 	}
 
@@ -583,8 +742,12 @@ void MiniTransformerWindow::GuiReenable() {
 
 void MiniTransformerWindow::GenerateClick() {
 	String prompt = prompt_edit.Get();
+	Vector<int> hist;
 	lock.Enter();
-	String out = net.Generate(prompt, 400, 0.75);
+	String out = net.Generate(prompt, 400, 0.75, &hist);
+	FillGenSnapshot(hist, prompt);
 	lock.Leave();
-	log.Set(out);
+	log_panel.Set(out.IsEmpty() ? String("(empty sample)") : out);
+	// The snapshots changed under Generate — push them to the widgets.
+	PostCallback(THISBACK(PublishSnap));
 }

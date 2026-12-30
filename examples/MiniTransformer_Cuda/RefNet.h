@@ -69,7 +69,10 @@ struct MiniTransformerNet {
 
 	void Build(const String& text);
 	double TrainStep(int start);                       // one window, returns its loss
-	String Generate(const String& prompt, int count, double temperature);
+	// Temperature sampling autoregression. If hist_out is given it receives
+	// the full token-id history (prompt ids followed by every sampled id),
+	// letting a host reconstruct the exact context behind the generated text.
+	String Generate(const String& prompt, int count, double temperature, Vector<int>* hist_out = nullptr);
 
 	// ---- equivalence-harness additions (GPU variants only) ------------------
 	// Expose the fused first half of TrainStep: fills win_tok, runs the

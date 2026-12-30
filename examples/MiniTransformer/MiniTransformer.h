@@ -61,6 +61,19 @@ public:
 	virtual void Paint(Draw& w);
 };
 
+// Read-only wrapped-text console panel (generation output, dataset notes).
+// Hand-drawn instead of TextCtrl/RichText because those kept rendering blank
+// in this shell regardless of the set content.
+class TextPanel : public Ctrl {
+	typedef TextPanel CLASSNAME;
+public:
+	String title;
+	String body;
+
+	void Set(const String& s);
+	virtual void Paint(Draw& w);
+};
+
 // ---------------------------------------------------------------------------
 // Main window
 // ---------------------------------------------------------------------------
@@ -69,7 +82,7 @@ struct MiniTransformerWindow : public TopWindow {
 	typedef MiniTransformerWindow CLASSNAME;
 
 	MiniTransformerNet net;
-	TextCtrl log;
+	TextPanel log_panel;                  // generation output / dataset notes
 	Label status_label;
 	Button train_button, stop_button, generate_button;
 	LineEdit prompt_edit;
@@ -77,6 +90,12 @@ struct MiniTransformerWindow : public TopWindow {
 	AttentionGrid attn_grid;
 	BarList next_dist, grad_bars;
 	LossCurve loss_curve;
+
+	// Resizable layout: outer horizontal splitter (attention grid | rest),
+	// the right side splits vertically into two rows, each row horizontally
+	// into its two panels. Drag handles let the user re-balance panes;
+	// initial proportions follow the 45% attention split.
+	Splitter hsplit_grid, vsplit_rows, hsplit_top, hsplit_bot;
 
 	Mutex lock;
 	bool running = false;
@@ -106,6 +125,14 @@ struct MiniTransformerWindow : public TopWindow {
 	Vector<double> snap_grad_norms;           // per-parameter gradient norms
 	Vector<double> loss_hist;                 // capped training-loss history
 	int loss_pub = 0;                         // loss_hist entries already shown
+
+	// Which context the snapshots describe: 0 = training inspect window
+	// (snap_target = corpus truth), 1 = end of a generated sequence
+	// (snap_target = last sampled token, no corpus truth).
+	int snap_source = 0;
+	String snap_gen_prompt;                   // prompt behind snap_source == 1
+
+	void FillGenSnapshot(const Vector<int>& hist, const String& prompt);  // holds lock
 
 	static const int SNAP_WIN = MiniTransformerNet::WIN;
 };
