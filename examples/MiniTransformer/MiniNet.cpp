@@ -534,7 +534,7 @@ double MiniTransformerNet::TrainStep(int start) {
 	return last_loss;
 }
 
-String MiniTransformerNet::Generate(const String& prompt, int count, double temperature, Vector<int>* hist_out) {
+String MiniTransformerNet::Generate(const String& prompt, int count, double temperature, Vector<int>* hist_out, Vector<double>* pout) {
 	const int T = WIN;
 	Vector<int> hist;
 	{
@@ -588,6 +588,8 @@ String MiniTransformerNet::Generate(const String& prompt, int count, double temp
 		}
 		hist.Add(pick);
 		out += vocab[pick];
+		if (pout)
+			pout->Add(sum > 0.0 ? cand[pick] / sum : 0.0);
 	}
 	if (hist_out) {
 		// Vector is move-only in this toolchain (copy assignment deleted)

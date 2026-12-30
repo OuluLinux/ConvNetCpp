@@ -71,8 +71,12 @@ struct MiniTransformerNet {
 	double TrainStep(int start);                       // one window, returns its loss
 	// Temperature sampling autoregression. If hist_out is given it receives
 	// the full token-id history (prompt ids followed by every sampled id),
-	// letting a host reconstruct the exact context behind the generated text.
-	String Generate(const String& prompt, int count, double temperature, Vector<int>* hist_out = nullptr);
+	// letting a host reconstruct the exact context behind the generated text;
+	// if pout is given it receives the post-temperature sampling probability
+	// of every picked token (same length as the appended sample), so a host
+	// can tint each token by model confidence.
+	String Generate(const String& prompt, int count, double temperature,
+	                Vector<int>* hist_out = nullptr, Vector<double>* pout = nullptr);
 
 	// Inspection hooks for the GUI's live panels: a forward/backward on an
 	// explicit window without any parameter update. The caller is responsible

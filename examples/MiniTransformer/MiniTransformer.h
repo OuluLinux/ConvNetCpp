@@ -80,6 +80,28 @@ public:
 	virtual void Paint(Draw& w);
 };
 
+// Scrollable custom-drawn output pane: each token renders as its own chip
+// separated by a thin vertical rule, background-tinted green proportionally
+// to the sampling probability supplied for it (dark = confident pick);
+// tokens without a probability get neutral chips. Prose note lines are drawn
+// as wrapped text above the stream. Replaces the plain DocEdit it supersedes:
+// DocEdit in this U++ build has no per-range styling API, so colored tokens
+// are impossible inside it.
+class TokenPane : public Ctrl {
+	typedef TokenPane CLASSNAME;
+public:
+	Vector<String> notes;             // plain lines drawn above the stream
+	Vector<String> toks;              // token labels (already pretty-printed)
+	Vector<double> tp;                // per-token confidence, < 0 = untinted
+
+	void Set(const Vector<String>& notes_, const Vector<String>& toks_, const Vector<double>& tp_);
+	virtual void Paint(Draw& w);
+	virtual void MouseWheel(int zdelta, int cx, int cy, dword flags);
+
+private:
+	int scroll_y = 0;
+};
+
 // Unanchored children of a ParentCtrl pane sit at their GetStdSize(), which
 // is zero for a bare custom Ctrl — this host adds its single child full-area
 // anchored so it tracks every pane relayout.
@@ -99,7 +121,7 @@ struct MiniTransformerWindow : public TopWindow {
 	typedef MiniTransformerWindow CLASSNAME;
 
 	MiniTransformerNet net;
-	DocEdit log_doc;                      // generation output / dataset notes
+	TokenPane output_pane;                // token-stream output (tinted chips)
 	Label status_label;
 	Button train_button, stop_button, generate_button;
 	LineEdit prompt_edit;
@@ -145,7 +167,7 @@ struct MiniTransformerWindow : public TopWindow {
 	Vector<int> snap_win;                     // inspect-window token ids
 	Vector<double> snap_probs;                // WIN x V next-token distribution
 	int snap_target = -1;                     // true next token after the window
-	Vector<String> snap_vocab_names;          // cached TokensView split (V names)
+	Vector<String> snap_vocab_names;          // vocab token names by id
 	Vector<double> snap_grad_norms;           // per-parameter gradient norms
 	Vector<double> snap_stage;                // per-stage stats for the pipeline map
 	Vector<double> loss_hist;                 // capped training-loss history

@@ -495,16 +495,6 @@ void PipelineMap::Paint(Draw& d) {
 // MiniTransformerWindow
 // ---------------------------------------------------------------------------
 
-static String TokensView(const Vector<String>& vocab) {
-	String s;
-	for (int i = 0; i < vocab.GetCount(); i++) {
-		if (i)
-			s += ' ';
-		s += vocab[i];
-	}
-	return s;
-}
-
 // The corpus tokenizes whitespace runs into a literal " " entry; on screen an
 // empty string looks like a bug, so display it as "_" instead.
 static String PrettyTok(const String& tok) {
@@ -512,6 +502,114 @@ static String PrettyTok(const String& tok) {
 		if (tok[i] != ' ' && tok[i] != '\t')
 			return tok;
 	return "_";
+}
+
+void TokenPane::Set(const Vector<String>& notes_, const Vector<String>& toks_, const Vector<double>& tp_) {
+	VCopy(notes, notes_);
+	VCopy(toks, toks_);
+	VCopy(tp, tp_);
+	scroll_y = 0;
+	Refresh();
+}
+
+void TokenPane::MouseWheel(int zdelta, int cx, int cy, dword flags) {
+	scroll_y = max(0, scroll_y - zdelta * 48);
+	Refresh();
+}
+
+void TokenPane::Paint(Draw& d) {
+	Size sz = GetSize();
+	int W = sz.cx, H = sz.cy;
+	Font note_f = SansSerif(12);
+	Font chip_f = SansSerifZ(11);
+	Color ink(30, 30, 40);
+	const int m = 8, sep_w = 7;              // thin separator rule between chips
+	int ch_h = chip_f.GetHeight() + 6;
+	int pitch = ch_h + 4;
+
+	// Wrap the prose notes first; the token stream starts below them.
+	Vector<String> lines;                    // wrapped note lines
+	for (int i = 0; i < notes.GetCount(); i++) {
+		String line;
+		int ws = 0;
+		while (ws <= notes[i].GetLength()) {
+			int we = ws;
+			while (we < notes[i].GetLength() && notes[i][we] != ' ' && notes[i][we] != '\t')
+				we++;
+			if (we > ws) {
+				String wd = notes[i].Mid(ws, we - ws);
+				String cand = line.IsEmpty() ? wd : line + " " + wd;
+				if (!line.IsEmpty() && GetTextSize(cand, note_f).cx > W - 2 * m) {
+					lines.Add(line);
+					line = wd;
+				}
+				else
+					line = cand;
+			}
+			ws = we + 1;
+		}
+		lines.Add(line);
+	}
+	int nlh = note_f.GetHeight() + 3;
+	int stream_top = m + lines.GetCount() * nlh + 6;
+
+	// Greedy-wrap the token chips into rows (two passes so off-screen rows
+	// still keep the wrap consistent and the wheel clamp is exact).
+	double pmax = 1e-9;
+	for (int k = 0; k < tp.GetCount(); k++)
+		if (tp[k] > pmax)
+			pmax = tp[k];
+	// Rows are contiguous token ranges: pass 1 finds the line breaks, so no
+	// per-row containers are needed (Vector is move-only in this toolchain).
+	Vector<int> lstart, lend;
+	int xw = 0;
+	for (int k = 0; k < toks.GetCount(); k++) {
+		int tw = GetTextSize(toks[k], chip_f).cx + 10;
+		if (lstart.IsEmpty() || xw + tw + sep_w > W - 2 * m) {
+			lstart.Add(k);                // fresh row starting at k
+			lend.Add(k);
+			xw = tw;
+		}
+		else {
+			lend[lend.GetCount() - 1] = k;
+			xw += tw + sep_w;
+		}
+	}
+	int nrows = lstart.GetCount();
+	int total_h = stream_top + nrows * pitch + m;
+	if (scroll_y > total_h - H)
+		scroll_y = max(0, total_h - H);
+
+	for (int i = 0; i < lines.GetCount(); i++) {
+		int y = m + i * nlh - scroll_y;
+		if (y > H || y + nlh < 0)
+			continue;
+		d.DrawText(m, y, lines[i], note_f, ink);
+	}
+	static const Color PTINT[5] = {
+		Color(235, 244, 236), Color(211, 231, 214), Color(176, 215, 182), Color(129, 193, 139), Color(63, 152, 74)
+	};
+	for (int r = 0; r < nrows; r++) {
+		int y = stream_top + r * pitch - scroll_y;
+		if (y > H || y + ch_h < 0)
+			continue;
+		int x = m;
+		for (int k = lstart[r]; k <= lend[r]; k++) {
+			int tw = GetTextSize(toks[k], chip_f).cx + 10;
+			if (k > lstart[r])
+				d.DrawLine(x - sep_w / 2, y + 2, x - sep_w / 2, y + ch_h - 2, 1, Color(140, 140, 148));
+			Color fill = Color(240, 240, 243);
+			if (k < tp.GetCount() && tp[k] >= 0)
+				fill = PTINT[int(DClamp(tp[k] / pmax, 0, 0.999) * 5)];
+			d.DrawRect(x, y, tw, ch_h, fill);
+			BoxAt(d, x, y, tw, ch_h, Color(155, 160, 158));
+			d.DrawText(x + 5, y + 3, toks[k], chip_f, fill == PTINT[4] ? White() : ink);
+			x += tw + sep_w;
+		}
+	}
+	if (toks.IsEmpty())
+		d.DrawText(m, stream_top - scroll_y, "(no tokens)", note_f, Gray());
+	FrameBox(d, sz);
 }
 
 
@@ -526,7 +624,6 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	next_dist.title = "next-token prediction";
 	grad_bars.title = "gradient norms (pre-Adam)";
 	loss_curve.title = "training loss";
-	log_doc.SetFont(SansSerif(13));       // output console: generous reading size
 
 	// Resizable layout (same idiom family as PuckWorld's anchors): the grid
 	// area is one outer horizontal splitter keeping the attention heatmap on
@@ -536,7 +633,7 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	hsplit_grid.Horz(attn_grid, vsplit_rows);
 	vsplit_rows.Vert(hsplit_top, hsplit_bot);
 	hsplit_top.Horz(loss_curve, grad_bars);
-	hsplit_bot.Horz(next_dist, log_doc);
+	hsplit_bot.Horz(next_dist, output_pane);
 	hsplit_grid.SetPos(4500);               // permillage: 45% attention width
 	hsplit_grid.SetMinPixels(0, 340);       // the heatmap needs gutter room
 	vsplit_rows.SetPos(5000);
@@ -601,14 +698,19 @@ void MiniTransformerWindow::Init() {
 	String src = GetMiniTransformerCorpusSource();
 	status_label.SetText(Format("corpus=%s, %d windows — press Train", src,
 	                            net.corpus_idx.GetCount() - MiniTransformerNet::WIN));
-	log_doc.Set(Format("output\n"
-	                "------------\n"
-	                "Training dataset (%s)\nfound %d tokens:\n%s\n\n"
-	                "Press Train to start; the panels follow a fixed inspect window\n"
-	                "so you can watch attention sharpen while training proceeds.\n"
-	                "Press Generate to sample text — the heatmap and prediction panel\n"
-	                "then switch to showing the generated context.",
-	                src, net.V, TokensView(net.vocab)));
+	// Output pane: dataset notes as prose, the discovered vocabulary as
+	// neutral chips (no probabilities exist before any sampling ran).
+	Vector<String> onotes;
+	onotes.Add(Format("output — training dataset (%s), found %d tokens:", src, net.V));
+	onotes.Add("Press Train to start; the panels follow a fixed inspect window so you can watch attention sharpen while training proceeds.");
+	onotes.Add("Press Generate to sample text — the heatmap, prediction panel and this pane then switch to the generated context.");
+	Vector<String> otoks;
+	Vector<double> otp;
+	for (int i = 0; i < net.V; i++) {
+		otoks.Add(PrettyTok(net.vocab[i]));
+		otp.Add(-1.0);
+	}
+	output_pane.Set(onotes, otoks, otp);
 
 	// Cache token names once for the snapshot widgets
 	snap_vocab_names.SetCount(net.V);
@@ -957,11 +1059,25 @@ void MiniTransformerWindow::GuiReenable() {
 void MiniTransformerWindow::GenerateClick() {
 	String prompt = prompt_edit.Get();
 	Vector<int> hist;
+	Vector<double> sprob;
 	lock.Enter();
-	String out = net.Generate(prompt, 400, 0.75, &hist);
+	net.Generate(prompt, 400, 0.75, &hist, &sprob);
 	FillGenSnapshot(hist, prompt);
 	lock.Leave();
-	log_doc.Set("output\n------------\n" + (out.IsEmpty() ? String("(empty sample)") : out));
+	// Sampled ids are the tail of the history that Generate appended after
+	// the prompt tokens (probabilities align 1:1 with those samples).
+	int sc = sprob.GetCount();
+	Vector<String> otoks;
+	Vector<double> otp;
+	for (int i = hist.GetCount() - sc; i < hist.GetCount(); i++) {
+		otoks.Add(PrettyTok(net.vocab[hist[i]]));
+		otp.Add(sprob[i - (hist.GetCount() - sc)]);
+	}
+	Vector<String> onotes;
+	onotes.Add(String("sampled ") + IntStr(sc) + " tokens from \"" + prompt
+	          + "\" (temperature 0.75) — chip tint = sampling probability of the pick");
+	onotes.Add("relative to the likeliest token in this sample; mouse wheel scrolls.");
+	output_pane.Set(onotes, otoks, otp);
 	// The snapshots changed under Generate — push them to the widgets.
 	PostCallback(THISBACK(PublishSnap));
 }
