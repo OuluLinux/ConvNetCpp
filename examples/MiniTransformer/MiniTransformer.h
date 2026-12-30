@@ -61,6 +61,36 @@ public:
 	virtual void Paint(Draw& w);
 };
 
+// Full-width schematic of one train/eval pass: the dataflow spine (tokens ->
+// embedding -> attention -> feed-forward -> head -> loss) with residual arcs
+// over the blocks, live activation RMS values on the edges, and per-unit
+// parameter chips tinted by their pre-Adam gradient norm. Everything is laid
+// out in relative units so the map scales with the pane; stale gradients
+// (generation mode computes no backward) render greyed.
+class PipelineMap : public Ctrl {
+	typedef PipelineMap CLASSNAME;
+public:
+	String title;
+	Vector<double> stage;                  // 12 per-stage stat values (see FillStageStats)
+	Vector<double> grad_norms;             // 11 pre-Adam norms, GRAD_NAMES order
+	bool grads_fresh = false;              // false = grey/stale chips (gen mode)
+	String source_line;                    // which context the numbers describe
+
+	void Set(const Vector<double>& stage_, const Vector<double>& gn_, bool fresh_, const String& src_);
+	virtual void Paint(Draw& w);
+};
+
+// Unanchored children of a ParentCtrl pane sit at their GetStdSize(), which
+// is zero for a bare custom Ctrl — this host adds its single child full-area
+// anchored so it tracks every pane relayout.
+class FullPane : public Ctrl {
+	typedef FullPane CLASSNAME;
+public:
+	Ptr<Ctrl> page;
+
+	void Put(Ctrl& c) { page = &c; Add(c.HSizePos().VSizePos()); }
+};
+
 // ---------------------------------------------------------------------------
 // Main window
 // ---------------------------------------------------------------------------
@@ -77,6 +107,12 @@ struct MiniTransformerWindow : public TopWindow {
 	AttentionGrid attn_grid;
 	BarList next_dist, grad_bars;
 	LossCurve loss_curve;
+
+	// The panel set lives as one tab; the pipeline map gets its own full-width
+	// tab so the schematic never has to squeeze into a splitter row.
+	TabCtrl pages;
+	FullPane map_host;
+	PipelineMap pipeline;
 
 	// Resizable layout: outer horizontal splitter (attention grid | rest),
 	// the right side splits vertically into two rows, each row horizontally
@@ -98,6 +134,7 @@ struct MiniTransformerWindow : public TopWindow {
 	void Training();
 	void InspectPass();                       // must hold lock
 	void PublishSnap();                       // UI-thread refresh
+	void PageChanged();                       // tab strip -> which content shows
 	void RefreshStatus();
 	void GuiEnable();
 	void GuiReenable();
@@ -110,6 +147,7 @@ struct MiniTransformerWindow : public TopWindow {
 	int snap_target = -1;                     // true next token after the window
 	Vector<String> snap_vocab_names;          // cached TokensView split (V names)
 	Vector<double> snap_grad_norms;           // per-parameter gradient norms
+	Vector<double> snap_stage;                // per-stage stats for the pipeline map
 	Vector<double> loss_hist;                 // capped training-loss history
 	int loss_pub = 0;                         // loss_hist entries already shown
 

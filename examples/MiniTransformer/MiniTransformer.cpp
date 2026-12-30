@@ -17,6 +17,44 @@ static double DClamp(double v, double lo, double hi) {
 	return v < lo ? lo : (v > hi ? hi : v);
 }
 
+// Scientific notation for tiny/huge schematic numbers (FN is fixed-decimal).
+static String EN(double v) {
+	char b[64];
+	snprintf(b, sizeof(b), "%.2e", v);
+	return b;
+}
+
+static double MatRMS(const MiniMat& m) {
+	double s = 0.0;
+	for (int i = 0; i < m.d.GetCount(); i++)
+		s += m.d[i] * m.d[i];
+	return sqrt(s / max(1, m.d.GetCount()));
+}
+
+// One entry per pipeline stage the schematic labels; read from the forward
+// cache both GUI paths leave behind (InspectPass and FillGenSnapshot). Must
+// hold lock — reads net.* caches. Order: x0, q, k, v, att, ctx, x1, pre1, h1,
+// x2, logits, final-row max prob.
+static void FillStageStats(MiniTransformerNet& net, Vector<double>& out) {
+	const int T = MiniTransformerNet::WIN;
+	out.SetCount(12);
+	out[0]  = MatRMS(net.x0);
+	out[1]  = MatRMS(net.q);
+	out[2]  = MatRMS(net.k);
+	out[3]  = MatRMS(net.v);
+	out[4]  = MatRMS(net.att);
+	out[5]  = MatRMS(net.ctx);
+	out[6]  = MatRMS(net.x1);
+	out[7]  = MatRMS(net.pre1);
+	out[8]  = MatRMS(net.h1);
+	out[9]  = MatRMS(net.x2);
+	out[10] = MatRMS(net.logits);
+	double mx = 0.0;
+	for (int j = 0; j < net.V; j++)
+		mx = max(mx, net.probs(T - 1, j));
+	out[11] = mx;
+}
+
 // 1px panel border without depending on Ink-based DrawRect overloads.
 static void FrameBox(Draw& d, const Size& sz) {
 	d.DrawRect(0, 0, sz.cx, 1, Color(150, 150, 158));
@@ -278,6 +316,182 @@ void LossCurve::Paint(Draw& d) {
 }
 
 // ---------------------------------------------------------------------------
+// PipelineMap
+// ---------------------------------------------------------------------------
+
+static const char* GRAD_NAMES[11] = {
+	"Wte", "Wpos", "Wq", "Wk", "Wv", "Wo", "W1", "b1", "W2", "b2", "Wh"
+};
+
+void PipelineMap::Set(const Vector<double>& stage_, const Vector<double>& gn_, bool fresh_, const String& src_) {
+	VCopy(stage, stage_);
+	VCopy(grad_norms, gn_);
+	grads_fresh = fresh_;
+	source_line = src_;
+	Refresh();
+}
+
+// 1px border rect without depending on Ink-based DrawRect overloads (the
+// file-local FrameBox covers the full widget only).
+static void BoxAt(Draw& d, int x, int y, int cx, int cy, Color c) {
+	d.DrawRect(x, y, cx, 1, c);
+	d.DrawRect(x, y + cy - 1, cx, 1, c);
+	d.DrawRect(x, y, 1, cy, c);
+	d.DrawRect(x + cx - 1, y, 1, cy, c);
+}
+
+void PipelineMap::Paint(Draw& d) {
+	Size sz = GetSize();
+	int W = sz.cx, H = sz.cy;
+	if (W < 200 || H < 120) {
+		FrameBox(d, sz);
+		return;
+	}
+
+	Font title_f = SansSerifZ(10);
+	Font blk_f   = SansSerifZ(9);
+	Font sub_f   = SansSerifZ(8);
+	Color ink(30, 30, 40);
+	Color flow(70, 100, 190);
+	Color arc_ink(150, 60, 60);
+
+	d.DrawText(6, 3, title.IsEmpty() ? String("train/eval pipeline") : title, title_f, Black());
+	if (!source_line.IsEmpty())
+		d.DrawText(W - 6 - GetTextSize(source_line, sub_f).cx, 5, source_line, sub_f, DkBlue());
+
+	// Relative geometry: block band across the middle, residual arcs above it,
+	// parameter chips below. All positions are fractions of the pane so every
+	// drag-rescale reflows the schematic (no hardcoded pixel layout anywhere).
+	const int m = 10;
+	int bt = int(H * 0.33), bh = max(34, int(H * 0.38));
+	int bym = bt + bh / 2;
+	struct Blk { double wgt; const char* name; const char** lines; int nline; int gbase; int gn; };
+	static const char* emb_lines[]  = { "token emb + pos", "(V+WIN) x D" };
+	static const char* at_lines[]   = { "Q*K^T / sqrt(d)", "causal mask + softmax", "*V -> ctx (1 head)" };
+	static const char* ff_lines[]   = { "D->FF, GELU", "FF->D linear" };
+	static const char* hd_lines[]   = { "D->V", "logits" };
+	static const char* ls_lines[]   = { "-mean log p(truth)", "(cross-entropy)" };
+	Blk blks[6] = {
+		{  7, "tokens",        0,           0, 0, 0 },
+		{ 11, "embed",         emb_lines,   2, 0, 2 },   // Wte, Wpos
+		{ 16, "attention",     at_lines,    3, 2, 4 },   // Wq, Wk, Wv, Wo
+		{ 14, "feed-forward",  ff_lines,    2, 6, 4 },   // W1, b1, W2, b2
+		{ 10, "head",          hd_lines,    2, 10, 1 },  // Wh
+		{  9, "loss",          ls_lines,    2, 0, 0 },
+	};
+	double wsum = 67;
+	int gap = max(14, W / 60);
+	int avail = W - 2 * m - 5 * gap;
+	int x = m;
+	int bx[6], bw[6];
+	for (int i = 0; i < 6; i++) {
+		int w = int(avail * blks[i].wgt / wsum);
+		bw[i] = max(58, w);
+		bx[i] = x;
+		x += bw[i] + gap;
+	}
+	double smax = 1e-12;
+	for (int i = 0; i < stage.GetCount(); i++)
+		smax = std::max(smax, stage[i]);
+	// Quantized tints instead of component math: U++'s Color exposes no
+	// accessor pair here, and the steps are coarse anyway.
+	static const Color BLUTINT[5] = {
+		Color(247, 249, 253), Color(234, 239, 249), Color(220, 229, 244), Color(207, 221, 241), Color(196, 214, 240)
+	};
+	static const Color GRNTINT[5] = {
+		Color(238, 246, 239), Color(213, 233, 216), Color(178, 217, 184), Color(131, 195, 141), Color(60, 150, 70)
+	};
+	auto tint = [](const Color* pal, int npal, double t) -> Color {
+		int i = int(DClamp(t, 0, 0.999) * npal);
+		return pal[i];
+	};
+
+	// Residual arcs over attention and feed-forward: the block input joins
+	// back in right after the block (x0 -> x1, x1 -> x2 junctions). Drawn
+	// before the blocks so their frames overlay the arc feet.
+	int ay = max(14, bt - int(H * 0.16));
+	auto arc = [&](int xa, int xb, const char* lab) {
+		d.DrawLine(xa, bym, xa, ay, 1, arc_ink);
+		d.DrawLine(xa, ay, xb, ay, 1, arc_ink);
+		d.DrawLine(xb, ay, xb, bym, 1, arc_ink);
+		d.DrawLine(xb, bym, xb - 4, bym - 6, 1, arc_ink);
+		d.DrawLine(xb, bym, xb + 4, bym - 6, 1, arc_ink);
+		int tw = GetTextSize(lab, sub_f).cx;
+		d.DrawRect((xa + xb) / 2 - tw / 2 - 2, ay - 6, tw + 4, 12, White());
+		d.DrawText((xa + xb) / 2 - tw / 2, ay - 5, lab, sub_f, arc_ink);
+	};
+	arc(bx[1] + bw[1] / 2, bx[2] + bw[2] - 6, "+ x0 residual");
+	arc(bx[3] + bw[3] / 2, bx[4] - 4,          "+ x1 residual");
+
+	// Spine arrows between consecutive blocks with the outgoing stage value
+	struct EdgeLab { const char* tag; int st; };
+	EdgeLab edges[5] = {
+		{ "ids",    -1 },
+		{ "x0",      0 },
+		{ "ctx",     5 },
+		{ "x2",      9 },
+		{ "logits", 10 },
+	};
+	for (int i = 0; i < 5; i++) {
+		int xa = bx[i] + bw[i], xb = bx[i + 1];
+		d.DrawLine(xa, bym, xb - 5, bym, 1, flow);
+		d.DrawLine(xb - 5, bym, xb - 9, bym - 4, 1, flow);
+		d.DrawLine(xb - 5, bym, xb - 9, bym + 4, 1, flow);
+		String s;
+		if (edges[i].st >= 0 && stage.GetCount() > edges[i].st)
+			s = String(edges[i].tag) + " " + EN(stage[edges[i].st]);
+		else
+			s = edges[i].tag;
+		d.DrawText((xa + xb) / 2 - GetTextSize(s, sub_f).cx / 2, bym + 6, s, sub_f, Gray());
+	}
+
+	// Blocks, tinted by their representative stage RMS
+	int stat_idx[6] = { -1, 0, 5, 8, 10, 11 };
+	for (int i = 0; i < 6; i++) {
+		Color fill = White();
+		if (stat_idx[i] >= 0 && stat_idx[i] < stage.GetCount())
+			fill = tint(BLUTINT, 5, 0.25 + 0.75 * DClamp(stage[stat_idx[i]] / smax, 0, 1));
+		d.DrawRect(bx[i], bt, bw[i], bh, fill);
+		BoxAt(d, bx[i], bt, bw[i], bh, Color(120, 130, 150));
+		d.DrawText(bx[i] + 4, bt + 3, blks[i].name, blk_f, ink);
+		for (int li = 0; li < blks[i].nline; li++)
+			d.DrawText(bx[i] + 4, bt + 15 + li * 11, blks[i].lines[li], sub_f, Color(90, 90, 100));
+	}
+
+	// Parameter chips under their units, tinted by pre-Adam grad norm. Chips
+	// wrap into two rows when the block is narrow; stale (generation-mode)
+	// values render grey — sampling runs no backward pass.
+	double gmax = 1e-12;
+	for (int k = 0; k < grad_norms.GetCount(); k++)
+		gmax = std::max(gmax, grad_norms[k]);
+	int cy0 = bt + bh + max(6, int(H * 0.06));
+	int chip_h = min(30, max(16, (H - cy0 - 8) / 2 - 3));
+	for (int i = 1; i <= 4; i++) {
+		int n = blks[i].gn;
+		int cap = max(1, min(n, (bw[i] + 3) / 46));       // ~46px minimum chip width
+		int chw = min(76, max(40, (bw[i] - (cap - 1) * 3) / cap));
+		for (int j = 0; j < n; j++) {
+			int row = j / cap, col = j % cap;
+			int inrow = min(cap, n - row * cap);
+			int roww = inrow * chw + (inrow - 1) * 3;
+			int cx = bx[i] + (bw[i] - roww) / 2 + col * (chw + 3);
+			int cy = cy0 + row * (chip_h + 3);
+			int k = blks[i].gbase + j;
+			bool fresh = grads_fresh && k < grad_norms.GetCount();
+			Color cf = fresh
+				? tint(GRNTINT, 5, 0.10 + 0.90 * DClamp(grad_norms[k] / gmax, 0, 1))
+				: Color(238, 238, 240);
+			d.DrawRect(cx, cy, chw, chip_h, cf);
+			BoxAt(d, cx, cy, chw, chip_h, Color(150, 160, 150));
+			d.DrawText(cx + 3, cy + 1, GRAD_NAMES[k], sub_f, fresh ? Color(30, 60, 30) : Gray());
+			if (k < grad_norms.GetCount())
+				d.DrawText(cx + 3, cy + 11, fresh ? EN(grad_norms[k]) : String("-"), sub_f, fresh ? ink : Gray());
+		}
+	}
+	FrameBox(d, sz);
+}
+
+// ---------------------------------------------------------------------------
 // MiniTransformerWindow
 // ---------------------------------------------------------------------------
 
@@ -300,9 +514,6 @@ static String PrettyTok(const String& tok) {
 	return "_";
 }
 
-static const char* GRAD_NAMES[11] = {
-	"Wte", "Wpos", "Wq", "Wk", "Wv", "Wo", "W1", "b1", "W2", "b2", "Wh"
-};
 
 MiniTransformerWindow::MiniTransformerWindow() {
 	Sizeable().Zoomable();
@@ -331,7 +542,40 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	vsplit_rows.SetPos(5000);
 	hsplit_top.SetPos(5000);
 	hsplit_bot.SetPos(6000);              // prediction bars get the wider share so captions fit
-	Add(hsplit_grid.HSizePos().VSizePos(4, 84));   // reserve 84px bottom strip
+	// Two tabs: the panel set, and the full-width pipeline schematic. The
+	// schematic owns a whole tab because a honest topology view (residual
+	// arcs + parameter chips) never fits a splitter row gracefully.
+	// TabCtrl is used for its tab strip only: its Slave()/pane path adds
+	// children WITHOUT anchors (each lands at its GetStdSize(), zero for a
+	// bare custom Ctrl — the map rendered as a blank pane through three
+	// debugging rounds until this was traced into TabCtrl.cpp). Instead both
+	// page contents hang off the window with real HSizePos/VSizePos anchors
+	// (so they track window resizes natively) and PageChanged flips their
+	// visibility, which is also what makes the schematic pane full-bleed.
+	pipeline.title = "train/eval pipeline — live stage stats & pre-Adam grad norms";
+	map_host.Put(pipeline);
+	pages.Add("Panels");
+	pages.Add("Pipeline map");
+	pages.WhenSet = THISBACK(PageChanged);
+	const int strip = 30;   // room for the tab strip above the content
+	// TabCtrl must be ADDED FIRST: TabCtrl::Paint fills its whole body below
+	// the strip with an opaque style->body colour, so a later-added,
+	// full-area-anchored TabCtrl would paint right over the page contents
+	// (blank-map mystery). Added first, its body just becomes the pane
+	// backdrop underneath the anchored pages.
+	Add(pages.HSizePos().VSizePos(4, 84));
+	Add(hsplit_grid.HSizePos().VSizePos(strip, 84));
+	Add(map_host.HSizePos().VSizePos(strip, 84));
+	map_host.Hide();
+	// MINITRANSFORMER_TAB=<n> picks the startup tab, same deterministic-
+	// screenshot role as MINITRANSFORMER_DEMO_STEPS.
+	const char* ts = getenv("MINITRANSFORMER_TAB");
+	if (ts && ts[0]) {
+		pages.Set(DClamp(atoi(ts), 0, pages.GetCount() - 1));
+		PageChanged();
+	}
+	else
+		PageChanged();
 
 	// Bottom control strip glued to the window's bottom edge — PuckWorld's
 	// BottomPos(bottom-margin, height) idiom, so it tracks any resize.
@@ -526,6 +770,7 @@ void MiniTransformerWindow::InspectPass() {
 	for (int j = 0; j < net.V; j++)
 		snap_probs[j] = net.probs(T - 1, j);
 	snap_target = net.corpus_idx[T];
+	FillStageStats(net, snap_stage);
 	snap_source = 0;   // training inspect window (corpus truth available)
 }
 
@@ -557,21 +802,30 @@ void MiniTransformerWindow::FillGenSnapshot(const Vector<int>& hist, const Strin
 		snap_probs[j] = exp(net.logits(T - 1, j) - mx);
 		sum += snap_probs[j];
 	}
-	for (int j = 0; j < net.V; j++)
+	for (int j = 0; j < net.V; j++) {
 		snap_probs[j] /= sum;
+		net.probs(T - 1, j) = snap_probs[j];   // keep the shared cache coherent for stage stats
+	}
 
 	snap_att.SetCount(T * T);
 	for (int i = 0; i < T * T; i++)
 		snap_att[i] = net.att.d[i];
 	VCopy(snap_win, iwin);
 	snap_target = hist.GetCount() ? hist[hist.GetCount() - 1] : -1;
+	FillStageStats(net, snap_stage);
 	snap_gen_prompt = prompt;
 	snap_source = 1;
 }
 
+void MiniTransformerWindow::PageChanged() {
+	bool map = pages.Get() == 1;
+	map_host.Show(map);
+	hsplit_grid.Show(!map);
+}
+
 // UI-thread publisher: copies the locked snapshots into the widgets.
 void MiniTransformerWindow::PublishSnap() {
-	Vector<double> att, probs, norms;
+	Vector<double> att, probs, norms, stage;
 	Vector<int> win;
 	int target, source;
 	String gen_prompt;
@@ -580,6 +834,7 @@ void MiniTransformerWindow::PublishSnap() {
 	VCopy(win, snap_win);
 	VCopy(probs, snap_probs);
 	VCopy(norms, snap_grad_norms);
+	VCopy(stage, snap_stage);
 	target = snap_target;
 	source = snap_source;
 	gen_prompt = snap_gen_prompt;
@@ -645,6 +900,16 @@ void MiniTransformerWindow::PublishSnap() {
 			    + "\"  |  corpus continues \"" + tokname(target) + "\"";
 		}
 		next_dist.Set(names, vals, hi, cap, keep ? vals[0] : 1.0);
+	}
+
+	// Pipeline schematic: same numbers as the bar panel, arranged as the
+	// process topology. Generation mode runs no backward, so its grad chips
+	// stay greyed while showing the last inspect norms ("-").
+	if (stage.GetCount() > 0) {
+		String src_line = source == 1
+			? "context: sampled tail \"" + gen_prompt + "\" (no backward here)"
+			: "context: fixed inspect window (live gradients)";
+		pipeline.Set(stage, norms, source == 0, src_line);
 	}
 
 	// Gradient-norm bars

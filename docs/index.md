@@ -57,3 +57,6 @@ Screenshot of [Deep Recurrent Nets character generation demo](http://cs.stanford
 Screenshot of the MiniTransformer example: a hand-rolled causal self-attention network (syllable-subword tokenizer, manual backprop and Adam) trained on Alice in Wonderland, visualizing its internals live — attention heatmap over the inspect window, next-token distribution against the true continuation, pre-Adam gradient norms per parameter block, and the rolling training-loss curve.
 ![MiniTransformer example](https://github.com/sppp/ConvNetCpp/raw/master/docs/minitransformer.jpg)
 
+The MiniTransformer's second tab: a full-width schematic of one train/eval pass — the dataflow spine (tokens → embedding → attention → feed-forward → head → loss) with live per-stage RMS values on the edges, residual arcs over attention and feed-forward, and parameter chips tinted by their pre-Adam gradient norms.
+![MiniTransformer pipeline map](https://github.com/sppp/ConvNetCpp/raw/master/docs/minitransformer-pipeline.jpg)
+
