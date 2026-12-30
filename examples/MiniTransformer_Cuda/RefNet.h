@@ -12,8 +12,9 @@ using namespace Upp;
 // consumes them, and the MiniTransformerSelfTest entry point is dropped (the
 // GPU driver has its own convergence run). Everything else is unchanged.
 
-// Training dataset: loaded from $MINITRANSFORMER_CORPUS, ./corpus.txt or
-// <exe dir>/corpus.txt when present, embedded public-domain default otherwise
+// Training dataset: $MINITRANSFORMER_CORPUS override, else the relative
+// ./corpus.txt (repo-root convention via the bin/run-*.sh runners), else the
+// embedded public-domain default
 String GetMiniTransformerCorpus();
 String GetMiniTransformerCorpusSource();   // which source was actually used
 

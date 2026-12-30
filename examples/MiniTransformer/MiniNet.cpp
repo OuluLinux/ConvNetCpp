@@ -16,16 +16,17 @@
 // Corpus + tiny linear-algebra helpers
 // ---------------------------------------------------------------------------
 
-// Training dataset: a plain text file so it can be viewed and extended
-// without recompiling. Override order: $MINITRANSFORMER_CORPUS, then
-// ./corpus.txt, then <exe dir>/corpus.txt; the embedded zero-config default
-// applies when none exists. GetMiniTransformerCorpusSource() reports which
-// one was actually used, so every run is self-describing.
+// Training dataset: the repo-root corpus.txt committed next to this code is
+// found by relative path (the bin/run-*.sh runners always execute from the
+// repo root); $MINITRANSFORMER_CORPUS overrides for experiments; the embedded
+// zero-config default applies when nothing else exists.
+// GetMiniTransformerCorpusSource() reports which one was actually used, so
+// every run is self-describing.
 static String g_corpus_source = "embedded default";
 
 static String EmbeddedCorpus() {
 	// Opening of Alice in Wonderland (public domain), punctuation stripped so
-	// the vocabulary stays toy-sized.
+	// the vocabulary stays toy-sized. Must stay byte-identical to corpus.txt.
 	return "alice was beginning to get very tired of sitting by her sister on "
 	       "the bank and of having nothing to do once or twice she had peeped "
 	       "into the book her sister was reading but it had no pictures or "
@@ -44,18 +45,16 @@ String GetMiniTransformerCorpus() {
 		return cache;
 	resolved = true;
 
-	Vector<String> candidates;
 	const char* env = getenv("MINITRANSFORMER_CORPUS");
-	if (env && env[0])
-		candidates.Add(String(env));
-	candidates.Add("corpus.txt");
-	candidates.Add(GetExeDirFile("corpus.txt"));
-	for (int i = 0; i < candidates.GetCount(); i++) {
-		if (FileExists(candidates[i])) {
-			g_corpus_source = candidates[i];
-			cache = LoadFile(candidates[i]);
-			return cache;
-		}
+	if (env && env[0] && FileExists(env)) {
+		g_corpus_source = env;
+		cache = LoadFile(env);
+		return cache;
+	}
+	if (FileExists("corpus.txt")) {
+		g_corpus_source = "corpus.txt";
+		cache = LoadFile("corpus.txt");
+		return cache;
 	}
 	cache = EmbeddedCorpus();
 	return cache;

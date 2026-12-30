@@ -22,8 +22,9 @@ cmake-build-*/
 .DS_Store
 Thumbs.db
 
-# Binaries and build output
-bin/
+# Binaries and build output (committed runner scripts in bin/ are exempt)
+bin/*
+!bin/*.sh
 
 # PlantUML generated PNG files
 docs/*.png

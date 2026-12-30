@@ -11,8 +11,9 @@ using namespace Upp;
 // classic single-file ConvNetJS toys. GUI-independent by design; the console
 // self-test and the GUI shell share this exact code.
 
-// Training dataset: loaded from $MINITRANSFORMER_CORPUS, ./corpus.txt or
-// <exe dir>/corpus.txt when present, embedded public-domain default otherwise
+// Training dataset: $MINITRANSFORMER_CORPUS override, else the relative
+// ./corpus.txt (repo-root convention via the bin/run-*.sh runners), else the
+// embedded public-domain default
 String GetMiniTransformerCorpus();
 String GetMiniTransformerCorpusSource();   // which source was actually used
 
