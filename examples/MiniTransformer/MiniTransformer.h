@@ -77,7 +77,14 @@ public:
 	String source_line;                    // which context the numbers describe
 	int sel = -1;                          // highlighted unit (-1 none), click-selected
 
+	// Per-block live content drawn inside the schematic rectangles
+	Vector<String> win_toks;               // pretty window labels listed in the tokens block
+	double loss_now = 0.0;                 // current loss shown big in the loss block
+	Vector<double> loss_spark;             // recent-loss tail drawn as a sparkline
+	String top_pick;                       // e.g. "-> get 32%" inside the head block
+
 	void Set(const Vector<double>& stage_, const Vector<double>& gn_, bool fresh_, const String& src_);
+	void SetDetail(const Vector<String>& wt, double loss_, const Vector<double>& spark, const String& top);
 	virtual void Paint(Draw& w);
 	virtual void LeftDown(Point p, dword flags);
 

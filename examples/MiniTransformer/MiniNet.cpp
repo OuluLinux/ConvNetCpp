@@ -338,7 +338,7 @@ void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logi
 	// (stage stats, GUI inspectors) assumes win_tok describes the SAME window.
 	// TrainStep used to be the only writer, so an untrained instance showed
 	// unset poison ids ("?" labels) in the pipeline inspector.
-	for (int t = 0; t < T && t < tok.GetLength(); t++)
+	for (int t = 0; t < T && t < tok.GetCount(); t++)
 		win_tok[t] = tok[t];
 
 	// Token + positional embeddings (RoPE replaces the learned table)
@@ -706,11 +706,11 @@ int MiniTransformerSelfTest() {
 	// same context. Regression guard for the unset-poison "?"-label bug.
 	{
 		Vector<int> w(MiniTransformerNet::WIN);
-		for (int t = 0; t < w.GetLength(); t++)
+		for (int t = 0; t < w.GetCount(); t++)
 			w[t] = t % net.V;
 		MiniMat lg(MiniTransformerNet::WIN, net.V);
 		net.ForwardWindow(w, lg);
-		for (int t = 0; t < w.GetLength(); t++)
+		for (int t = 0; t < w.GetCount(); t++)
 			if (net.win_tok[t] != w[t]) {
 				Cout() << "SELFTEST FAIL: win_tok[" << t << "]=" << net.win_tok[t]
 				       << " expected " << w[t] << "\n";

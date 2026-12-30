@@ -331,6 +331,14 @@ void PipelineMap::Set(const Vector<double>& stage_, const Vector<double>& gn_, b
 	Refresh();
 }
 
+void PipelineMap::SetDetail(const Vector<String>& wt, double loss_, const Vector<double>& spark, const String& top) {
+	VCopy(win_toks, wt);
+	loss_now = loss_;
+	VCopy(loss_spark, spark);
+	top_pick = top;
+	Refresh();
+}
+
 // 1px border rect without depending on Ink-based DrawRect overloads (the
 // file-local FrameBox covers the full widget only).
 static void BoxAt(Draw& d, int x, int y, int cx, int cy, Color c) {
@@ -468,6 +476,52 @@ void PipelineMap::Paint(Draw& d) {
 		d.DrawText(bx[i] + 4, bt + 3, blks[i].name, blk_f, ink);
 		for (int li = 0; li < blks[i].nline; li++)
 			d.DrawText(bx[i] + 4, bt + 15 + li * 11, blks[i].lines[li], sub_f, Color(90, 90, 100));
+
+		// Live per-block content fills what used to be empty rectangles:
+		// tokens lists the actual window, head shows its current top pick,
+		// loss shows the value plus a history sparkline.
+		if (i == 0 && !win_toks.IsEmpty() && bh > 70) {
+			int lh = min(16, max(10, (bh - 36) / win_toks.GetCount()));
+			int ty = bt + 32;
+			for (int t = 0; t < win_toks.GetCount(); t++) {
+				if (ty + t * lh > bt + bh - 4)
+					break;
+				d.DrawText(bx[0] + 5, ty + t * lh, win_toks[t], sub_f, Color(40, 50, 95));
+			}
+		}
+		else if (i == 4 && !top_pick.IsEmpty()) {
+			Font tf = SansSerifZ(9);
+			String tp = top_pick;
+			// Narrow block: fall back to just the trailing "NN%" when the full
+			// "-> token NN%" would overrun the rectangle
+			if (GetTextSize(tp, tf).cx > bw[4] - 8) {
+				int sp = tp.Find(' ');
+				tp = sp >= 0 ? tp.Mid(sp) : tp;
+			}
+			d.DrawText(bx[4] + 4, bt + bh - tf.GetHeight() - 5, tp, tf, Color(30, 70, 30));
+		}
+		else if (i == 5 && bh > 90) {
+			Font lf = SansSerifZ(13);
+			String ls = FN(loss_now, 4);
+			d.DrawText(bx[5] + (bw[5] - GetTextSize(ls, lf).cx) / 2, bt + int(bh * 0.38), ls, lf, ink);
+			if (loss_spark.GetCount() > 1) {
+				double lo = 1e300, hi = -1e300;
+				for (int j = 0; j < loss_spark.GetCount(); j++) {
+					lo = std::min(lo, loss_spark[j]);
+					hi = std::max(hi, loss_spark[j]);
+				}
+				double span = std::max(1e-9, hi - lo);
+				int sx = bx[5] + 5, sw = bw[5] - 10;
+				int sy0 = bt + int(bh * 0.62), sh = bh - int(bh * 0.62) - 6;
+				for (int j = 1; j < loss_spark.GetCount(); j++) {
+					int x0 = sx + (j - 1) * sw / (loss_spark.GetCount() - 1);
+					int x1 = sx + j * sw / (loss_spark.GetCount() - 1);
+					int y0 = sy0 + int((hi - loss_spark[j - 1]) / span * sh);
+					int y1 = sy0 + int((hi - loss_spark[j]) / span * sh);
+					d.DrawLine(x0, y0, x1, y1, 1, Color(165, 60, 45));
+				}
+			}
+		}
 	}
 
 	// Parameter chips under their units, tinted by pre-Adam grad norm. Chips
@@ -1262,6 +1316,30 @@ void MiniTransformerWindow::PublishSnap() {
 			? "context: sampled tail \"" + gen_prompt + "\" (no backward here)"
 			: "context: fixed inspect window (live gradients)";
 		pipeline.Set(stage, norms, source == 0, src_line);
+
+		// Per-block live content: window token list, current loss + history
+		// sparkline, and the head's current top pick with its probability.
+		Vector<String> wlabs;
+		for (int t = 0; t < win.GetCount(); t++)
+			wlabs.Add(win[t] >= 0 && win[t] < snap_vocab_names.GetCount()
+			          ? PrettyTok(snap_vocab_names[win[t]]) : "?");
+		double loss_last = 0.0;
+		if (loss_hist.GetCount())
+			loss_last = loss_hist[loss_hist.GetCount() - 1];
+		Vector<double> spark;
+		for (int i = max(0, loss_hist.GetCount() - 100); i < loss_hist.GetCount(); i++)
+			spark.Add(loss_hist[i]);
+		String tpick;
+		double bmax = -1.0;
+		int bj = -1;
+		for (int j = 0; j < probs.GetCount(); j++)
+			if (probs[j] > bmax) {
+				bmax = probs[j];
+				bj = j;
+			}
+		if (bj >= 0 && bj < snap_vocab_names.GetCount())
+			tpick = "-> " + PrettyTok(snap_vocab_names[bj]) + " " + FN(bmax * 100.0, 0) + "%";
+		pipeline.SetDetail(wlabs, loss_last, spark, tpick);
 	}
 
 	// Gradient-norm bars
