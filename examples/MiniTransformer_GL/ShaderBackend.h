@@ -68,7 +68,8 @@ struct GlMiniTransformer {
 	static const int WIN = 12;
 
 	GlRuntime& gl;
-	String corpus, vocab;
+	String corpus;
+	Vector<String> vocab;       // token vocabulary (syllables, specials, space)
 	Vector<int> corpus_idx;
 	int V = 0;
 	int batch_max = 0;

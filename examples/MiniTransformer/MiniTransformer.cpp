@@ -1,15 +1,15 @@
 #include "MiniTransformer.h"
 
 // Renders the discovered vocabulary so the tokens found in the training
-// dataset are directly viewable; control characters from a custom corpus
-// become '?' to keep the display clean.
-static String TokensView(const String& vocab) {
+// dataset are directly viewable; the tokenizer only emits printable ASCII
+// tokens (control characters and non-ASCII bytes never enter the vocab),
+// so no sanitizing is needed here.
+static String TokensView(const Vector<String>& vocab) {
 	String s;
 	for (int i = 0; i < vocab.GetCount(); i++) {
 		if (i)
 			s += ' ';
-		int ch = vocab[i];
-		s += (ch >= 32 && ch < 127) ? ch : '?';
+		s += vocab[i];
 	}
 	return s;
 }

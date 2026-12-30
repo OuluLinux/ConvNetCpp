@@ -6,7 +6,7 @@
 using namespace Upp;
 
 // Verbatim copy of examples/MiniTransformer/MiniNet.{h,cpp} — the scalar fp64
-// ground truth for the CUDA variant's equivalence check — plus the additions
+// ground truth for the GPU variant's equivalence check — plus the additions
 // marked "equivalence-harness" below: ComputeLossAndCache/GradStep expose the
 // fused first half of TrainStep so analytic gradients can be read before Adam
 // consumes them, and the MiniTransformerSelfTest entry point is dropped (the
@@ -17,6 +17,13 @@ using namespace Upp;
 // embedded public-domain default
 String GetMiniTransformerCorpus();
 String GetMiniTransformerCorpusSource();   // which source was actually used
+
+// Toy subword tokenizer: alphabetic runs split into syllable tokens by a
+// naive vowel-group heuristic; whitespace runs become single " " tokens;
+// digits and other special characters become single-char tokens; letters
+// fold to lowercase. Shared by the GUI, the GPU backends and the samplers.
+void TokenizeToyCorpus(const String& text, Vector<String>& vocab, Vector<int>& idx);
+int FindToken(const Vector<String>& vocab, const String& token);
 
 struct MiniMat {
 	int r = 0, c = 0;
@@ -39,8 +46,8 @@ struct MiniTransformerNet {
 	static const int WIN = 12;  // context window length
 
 	String corpus;
-	String vocab;               // unique characters of the corpus
-	Vector<int> corpus_idx;     // corpus characters as vocabulary indices
+	Vector<String> vocab;       // token vocabulary (syllables, specials, space)
+	Vector<int> corpus_idx;     // corpus tokens as vocabulary indices
 	int V = 0;                  // vocabulary size
 
 	double learning_rate = 0.01;
@@ -64,7 +71,7 @@ struct MiniTransformerNet {
 	double TrainStep(int start);                       // one window, returns its loss
 	String Generate(const String& prompt, int count, double temperature);
 
-	// ---- equivalence-harness additions (MiniTransformer_Cuda only) --------
+	// ---- equivalence-harness additions (GPU variants only) ------------------
 	// Expose the fused first half of TrainStep: fills win_tok, runs the
 	// forward pass and the shifted-target cross-entropy into d_logits_buf so
 	// a host can read caches/gradients before Adam consumes them.

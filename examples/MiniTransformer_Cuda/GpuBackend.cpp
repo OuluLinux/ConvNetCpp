@@ -5,6 +5,10 @@
 #include <nvrtc.h>
 #include <math.h>
 
+// Host-side mirror of the kernel's VMAX (which lives inside the KERNEL_SRC
+// string below); keeps the Build() vocabulary guard compiling on the host.
+static const int KVOCAB_MAX = 512;
+
 // ---------------------------------------------------------------------------
 // CUDA kernel source — JIT-compiled by NVRTC for the detected architecture.
 // Conventions mirror RefNet.cpp exactly: row-major matrices, causal attention
@@ -148,7 +152,7 @@ extern "C" __global__ void k_logits(float* logits, const float* x2, const float*
 	logits[id] = s;
 }
 
-#define VMAX 64
+#define VMAX 512   // vocabulary cap; the host-side Build() guard must match
 // inv_scale folds the batch-mean factor 1/(B*T) into dlog so the analytic
 // gradients come out as the average over all scored tokens (mirrors the
 // reference's per-window /T normalization)
@@ -562,18 +566,10 @@ int CudaMiniTransformer::ParamElems(int i) const
 void CudaMiniTransformer::Build(const String& text, int batch_max_)
 {
 	corpus = text;
-	vocab = Null;
-	for (int i = 0; i < corpus.GetCount(); i++) {
-		int ch = corpus[i];
-		if (vocab.Find(ch) < 0)
-			vocab += ch;
-	}
+	TokenizeToyCorpus(corpus, vocab, corpus_idx);
 	V = vocab.GetCount();
-	if (V > 64)
-		Panic(Format("vocabulary size %d exceeds kernel VMAX=64", V));
-	corpus_idx.SetCount(corpus.GetCount());
-	for (int i = 0; i < corpus.GetCount(); i++)
-		corpus_idx[i] = vocab.Find(corpus[i]);
+	if (V > KVOCAB_MAX)
+		Panic(Format("vocabulary size %d exceeds kernel ex[] cap %d", V, KVOCAB_MAX));
 
 	batch_max = batch_max_;
 	long long R = (long long)batch_max * WIN;

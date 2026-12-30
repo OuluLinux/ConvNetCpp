@@ -5,17 +5,25 @@
 
 using namespace Upp;
 
-// A deliberately tiny, hand-rolled character-level transformer: one causal
-// self-attention block + one feed-forward block, manual backpropagation and
-// a small Adam updater — no Session/layer machinery, in the spirit of the
-// classic single-file ConvNetJS toys. GUI-independent by design; the console
-// self-test and the GUI shell share this exact code.
+// A deliberately tiny, hand-rolled transformer: one causal self-attention
+// block + one feed-forward block, manual backpropagation and a small Adam
+// updater — no Session/layer machinery, in the spirit of the classic
+// single-file ConvNetJS toys. Input is discretized by the toy syllable
+// tokenizer below. GUI-independent by design; the console self-test and the
+// GUI shell share this exact code.
 
 // Training dataset: $MINITRANSFORMER_CORPUS override, else the relative
 // ./corpus.txt (repo-root convention via the bin/run-*.sh runners), else the
 // embedded public-domain default
 String GetMiniTransformerCorpus();
 String GetMiniTransformerCorpusSource();   // which source was actually used
+
+// Toy subword tokenizer: alphabetic runs split into syllable tokens by a
+// naive vowel-group heuristic; whitespace runs become single " " tokens;
+// digits and other special characters become single-char tokens; letters
+// fold to lowercase. Shared by the GUI, the GPU backends and the samplers.
+void TokenizeToyCorpus(const String& text, Vector<String>& vocab, Vector<int>& idx);
+int FindToken(const Vector<String>& vocab, const String& token);
 
 struct MiniMat {
 	int r = 0, c = 0;
@@ -38,8 +46,8 @@ struct MiniTransformerNet {
 	static const int WIN = 12;  // context window length
 
 	String corpus;
-	String vocab;               // unique characters of the corpus
-	Vector<int> corpus_idx;     // corpus characters as vocabulary indices
+	Vector<String> vocab;       // token vocabulary (syllables, specials, space)
+	Vector<int> corpus_idx;     // corpus tokens as vocabulary indices
 	int V = 0;                  // vocabulary size
 
 	double learning_rate = 0.01;

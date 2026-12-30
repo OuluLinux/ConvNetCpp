@@ -43,7 +43,8 @@ struct CudaMiniTransformer {
 	static const int WIN = 12;
 
 	GpuRuntime& gpu;
-	String corpus, vocab;
+	String corpus;
+	Vector<String> vocab;       // token vocabulary (syllables, specials, space)
 	Vector<int> corpus_idx;
 	int V = 0;
 	int batch_max = 0;

@@ -429,7 +429,7 @@ static const char* FRAG_BODY[NPROGS] = {
 	    "uniform int nV;\n"
 	    "uniform float isc;\n"
 	    "void main() {\n"
-	    "	float ex[64];\n"
+	    "	float ex[512];\n"
 	    "	int x = int(gl_FragCoord.x);\n"
 	    "	int y = int(gl_FragCoord.y);\n"
 	    "	float mx = -1e30;\n"
@@ -454,7 +454,7 @@ static const char* FRAG_BODY[NPROGS] = {
 	    "uniform sampler2D uLogits, uTarg;\n"
 	    "uniform int nV;\n"
 	    "void main() {\n"
-	    "	float ex[64];\n"
+	    "	float ex[512];\n"
 	    "	int x = int(gl_FragCoord.x);\n"
 	    "	float mx = -1e30;\n"
 	    "	for (int j = 0; j < nV; j++) {\n"
@@ -832,18 +832,10 @@ void GlMiniTransformer::ReadTex(unsigned src, int W, int H, Vector<float>& out)
 void GlMiniTransformer::Build(const String& text, int batch_max_)
 {
 	corpus = text;
-	vocab = Null;
-	for (int i = 0; i < corpus.GetCount(); i++) {
-		int ch = corpus[i];
-		if (vocab.Find(ch) < 0)
-			vocab += ch;
-	}
+	TokenizeToyCorpus(corpus, vocab, corpus_idx);
 	V = vocab.GetCount();
-	if (V > 64)
-		Panic(Format("vocabulary size %d exceeds shader local-array limit 64", V));
-	corpus_idx.SetCount(corpus.GetCount());
-	for (int i = 0; i < corpus.GetCount(); i++)
-		corpus_idx[i] = vocab.Find(corpus[i]);
+	if (V > 512)
+		Panic(Format("vocabulary size %d exceeds shader local-array limit 512", V));
 
 	batch_max = batch_max_;
 	cur_set = 0;

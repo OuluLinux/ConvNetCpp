@@ -27,17 +27,18 @@
 static String g_corpus_source = "embedded default";
 
 static String EmbeddedCorpus() {
-	// Opening of Alice in Wonderland (public domain), punctuation stripped so
-	// the vocabulary stays toy-sized. Must stay byte-identical to corpus.txt.
+	// Opening of Alice in Wonderland (public domain), lowercased; commas, a
+	// colon and periods exercise the special-character token path. Must stay
+	// byte-identical to corpus.txt.
 	return "alice was beginning to get very tired of sitting by her sister on "
-	       "the bank and of having nothing to do once or twice she had peeped "
-	       "into the book her sister was reading but it had no pictures or "
-	       "conversations in it and what is the use of a book thought alice "
-	       "without pictures or conversations so she was considering in her own "
-	       "mind as well as she could for the hot day made her feel very sleepy "
-	       "and stupid whether the pleasure of making a daisy chain would be "
-	       "worth the trouble of getting up and picking the daisies when "
-	       "suddenly a white rabbit with pink eyes ran close by her";
+	       "the bank, and of having nothing to do: once or twice she had peeped "
+	       "into the book her sister was reading, but it had no pictures or "
+	       "conversations in it, and what is the use of a book thought alice, "
+	       "without pictures or conversations. so she was considering in her "
+	       "own mind, as well as she could, for the hot day made her feel very "
+	       "sleepy and stupid, whether the pleasure of making a daisy chain "
+	       "would be worth the trouble of getting up and picking the daisies, "
+	       "when suddenly a white rabbit with pink eyes ran close by her.";
 }
 
 String GetMiniTransformerCorpus() {
@@ -65,6 +66,123 @@ String GetMiniTransformerCorpus() {
 String GetMiniTransformerCorpusSource() {
 	GetMiniTransformerCorpus();   // resolve first so the source matches the corpus
 	return g_corpus_source;
+}
+
+// ---------------------------------------------------------------------------
+// Toy subword tokenizer (shared by the GUI and both GPU backends)
+// ---------------------------------------------------------------------------
+// Letters form words that split into syllable tokens by a naive vowel-group
+// heuristic — a single bridging consonant attaches to the previous syllable,
+// 2+ consonants are split down the middle ("rabbit" -> rab+bit). Whitespace
+// runs become one " " token so generated fragments render as readable spaced
+// text; digits and other printable specials become single-char tokens (the
+// default corpus carries none yet, but extended corpora can use them without
+// code changes). Uppercase folds to lowercase so prompts match the corpus
+// case-insensitively. Non-ASCII and stray control characters are skipped.
+// The scheme deliberately has no lookup tables: rough edges for irregular
+// English syllabification are an accepted toy trade-off.
+
+static bool IsVowelTok(int ch) {
+	return ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'y';
+}
+
+int FindToken(const Vector<String>& vocab, const String& token) {
+	for (int i = 0; i < vocab.GetCount(); i++)
+		if (vocab[i] == token)
+			return i;
+	return -1;
+}
+
+// Split one lowercase alphabetic word into syllable slices.
+static void SplitSyllables(const String& w, Vector<String>& out) {
+	int n = w.GetCount();
+	Vector<int> gs, ge;   // start/end index of each vowel group
+	int s = -1;
+	for (int i = 0; i < n; i++) {
+		if (IsVowelTok(w[i])) {
+			if (s < 0) s = i;
+		} else if (s >= 0) {
+			gs.Add(s); ge.Add(i); s = -1;
+		}
+	}
+	if (s >= 0) { gs.Add(s); ge.Add(n); }
+	if (gs.GetCount() == 0) {          // no vowels/y at all: keep whole word
+		out.Add(w);
+		return;
+	}
+	int prev_end = 0;                  // leading consonants join the first slice
+	for (int g = 1; g < gs.GetCount(); g++) {
+		int pe = ge[g - 1], st = gs[g];
+		int k = st - pe;               // consonants between the two groups
+		int boundary = (k <= 1) ? st : pe + k / 2;
+		out.Add(w.Mid(prev_end, boundary - prev_end));
+		prev_end = boundary;
+	}
+	out.Add(w.Mid(prev_end, n - prev_end));
+}
+
+void TokenizeToyCorpus(const String& text, Vector<String>& vocab, Vector<int>& idx) {
+	vocab.Clear();
+	idx.Clear();
+	String word;
+	int n = text.GetCount();
+	for (int i = 0; i < n; i++) {
+		int ch = (byte)text[i];
+		if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+			if (ch >= 'A' && ch <= 'Z') ch += 32;
+			word += (char)ch;
+			continue;
+		}
+		if (!word.IsEmpty()) {
+			Vector<String> syls;
+			SplitSyllables(word, syls);
+			for (int j = 0; j < syls.GetCount(); j++) {
+				int id = FindToken(vocab, syls[j]);
+				if (id < 0) {
+					id = vocab.GetCount();
+					vocab.Add(syls[j]);
+				}
+				idx.Add(id);
+			}
+			word = Null;
+		}
+		if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+			while (i + 1 < n) {        // collapse whitespace runs to one token
+				int c2 = (byte)text[i + 1];
+				if (c2 != ' ' && c2 != '\t' && c2 != '\n' && c2 != '\r')
+					break;
+				i++;
+			}
+			int id = FindToken(vocab, " ");
+			if (id < 0) {
+				id = vocab.GetCount();
+				vocab.Add(" ");
+			}
+			idx.Add(id);
+		} else if (ch >= 33 && ch <= 126) {
+			String t;
+			t += (char)ch;             // digit / punctuation token
+			int id = FindToken(vocab, t);
+			if (id < 0) {
+				id = vocab.GetCount();
+				vocab.Add(t);
+			}
+			idx.Add(id);
+		}
+		// everything else (control chars, non-ASCII bytes): skipped
+	}
+	if (!word.IsEmpty()) {             // trailing word after last delimiter
+		Vector<String> syls;
+		SplitSyllables(word, syls);
+		for (int j = 0; j < syls.GetCount(); j++) {
+			int id = FindToken(vocab, syls[j]);
+			if (id < 0) {
+				id = vocab.GetCount();
+				vocab.Add(syls[j]);
+			}
+			idx.Add(id);
+		}
+	}
 }
 
 static MiniMat Trans(const MiniMat& m) {
@@ -142,16 +260,8 @@ static void RandInit(MiniMat& m, double scale) {
 
 void MiniTransformerNet::Build(const String& text) {
 	corpus = text;
-	vocab = Null;
-	for (int i = 0; i < corpus.GetCount(); i++) {
-		int ch = corpus[i];
-		if (vocab.Find(ch) < 0)
-			vocab += ch;
-	}
+	TokenizeToyCorpus(text, vocab, corpus_idx);
 	V = vocab.GetCount();
-	corpus_idx.SetCount(corpus.GetCount());
-	for (int i = 0; i < corpus.GetCount(); i++)
-		corpus_idx[i] = vocab.Find(corpus[i]);
 	InitParams();
 }
 
@@ -429,15 +539,23 @@ double MiniTransformerNet::TrainStep(int start) {
 String MiniTransformerNet::Generate(const String& prompt, int count, double temperature) {
 	const int T = WIN;
 	Vector<int> hist;
-	for (int i = 0; i < prompt.GetCount(); i++) {
-		int idx = vocab.Find(prompt[i]);
-		if (idx < 0)
-			idx = vocab.Find(' ');
-		if (idx >= 0)
-			hist.Add(idx);
+	{
+		// The prompt goes through the same tokenizer as the corpus so
+		// multi-char syllable tokens map correctly; unknown tokens are
+		// dropped, and an empty history falls back to the space token.
+		Vector<String> ptok;
+		Vector<int> pidx;
+		TokenizeToyCorpus(prompt, ptok, pidx);
+		for (int i = 0; i < ptok.GetCount(); i++) {
+			int id = FindToken(vocab, ptok[i]);
+			if (id >= 0)
+				hist.Add(id);
+		}
 	}
-	if (hist.GetCount() == 0)
-		hist.Add(0);
+	if (hist.GetCount() == 0) {
+		int sp = FindToken(vocab, " ");
+		hist.Add(sp >= 0 ? sp : 0);
+	}
 
 	String out;
 	for (int n = 0; n < count; n++) {
@@ -477,10 +595,10 @@ String MiniTransformerNet::Generate(const String& prompt, int count, double temp
 }
 
 // ---------------------------------------------------------------------------
-// Equivalence-harness additions (MiniTransformer_Cuda only): the fused first
-// half of TrainStep, split so a host can read gradients before Adam zeroes
-// them. Logic mirrors TrainStep exactly (same fill bound, same shifted
-// targets, same /T normalization).
+// Equivalence-harness additions (GPU variants only): the fused first half of
+// TrainStep, split so a host can read gradients before Adam zeroes them.
+// Logic mirrors TrainStep exactly (same fill bound, same shifted targets,
+// same /T normalization).
 // ---------------------------------------------------------------------------
 
 double MiniTransformerNet::ComputeLossAndCache(int start) {

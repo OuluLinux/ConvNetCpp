@@ -36,16 +36,16 @@ static String Sci(double v)
 }
 
 // Renders the discovered vocabulary so the tokens found in the training
-// dataset are directly viewable; control characters from a custom corpus
-// become '?' to keep the display clean.
-static String TokensView(const String& vocab)
+// dataset are directly viewable; the tokenizer only emits printable ASCII
+// tokens (control characters and non-ASCII bytes never enter the vocab),
+// so no sanitizing is needed here.
+static String TokensView(const Vector<String>& vocab)
 {
 	String s;
 	for (int i = 0; i < vocab.GetCount(); i++) {
 		if (i)
 			s += ' ';
-		int ch = vocab[i];
-		s += (ch >= 32 && ch < 127) ? ch : '?';
+		s += vocab[i];
 	}
 	return s;
 }
@@ -233,15 +233,22 @@ static bool RunConvergence(GpuRuntime& rt)
 	String gen;
 	Vector<int> hist;
 	String prompt = "alice";
-	for (int i = 0; i < prompt.GetCount(); i++) {
-		int idx = net.vocab.Find(prompt[i]);
-		if (idx < 0)
-			idx = net.vocab.Find(' ');
-		if (idx >= 0)
-			hist.Add(idx);
+	{
+		// Prompt goes through the same tokenizer as the corpus so multi-char
+		// syllable tokens map correctly; unknown tokens are dropped.
+		Vector<String> ptok;
+		Vector<int> pidx;
+		TokenizeToyCorpus(prompt, ptok, pidx);
+		for (int i = 0; i < ptok.GetCount(); i++) {
+			int idx = FindToken(net.vocab, ptok[i]);
+			if (idx >= 0)
+				hist.Add(idx);
+		}
 	}
-	if (hist.GetCount() == 0)
-		hist.Add(0);
+	if (hist.GetCount() == 0) {
+		int sp = FindToken(net.vocab, " ");
+		hist.Add(sp >= 0 ? sp : 0);
+	}
 	Vector<int> win(T);
 	Vector<float> logits;
 	for (int n = 0; n < 120; n++) {
@@ -276,19 +283,22 @@ static bool RunConvergence(GpuRuntime& rt)
 	}
 	Cout() << "generated: " << gen << "\n";
 
-	// At least one corpus word (length >= 4) must reappear in the sample
+	// At least one corpus word (alphabetic run of length >= 4, so trailing
+	// punctuation never blocks a match) must reappear in the sample
 	bool ok_words = false;
-	int start = 0;
-	while (start < net.corpus.GetCount()) {
-		int sp = net.corpus.Find(' ', start);
-		if (sp < 0)
-			sp = net.corpus.GetCount();
-		String w = net.corpus.Mid(start, sp - start);
-		if (w.GetCount() >= 4 && gen.Find(w) >= 0) {
-			ok_words = true;
-			break;
+	int run_start = -1;
+	for (int i = 0; i <= net.corpus.GetCount(); i++) {
+		int ch = i < net.corpus.GetCount() ? net.corpus[i] : ' ';
+		bool alpha = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+		if (alpha && run_start < 0)
+			run_start = i;
+		if (!alpha && run_start >= 0) {
+			if (i - run_start >= 4 && gen.Find(net.corpus.Mid(run_start, i - run_start)) >= 0) {
+				ok_words = true;
+				break;
+			}
+			run_start = -1;
 		}
-		start = sp + 1;
 	}
 	Cout() << (ok_words ? "PASS" : "FAIL")
 	       << ": generation reproduces corpus vocabulary\n";
