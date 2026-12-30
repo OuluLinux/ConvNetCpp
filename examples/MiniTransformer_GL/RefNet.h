@@ -81,6 +81,12 @@ struct MiniTransformerNet {
 	MiniMat& P(int i) const { return *params[i]; }         // parameter matrices, 0..10
 	MiniMat& G(int i) const { return *grad_params[i]; }    // gradient matrices, same order
 
+	// Inspection hooks for the GUI's live panels: a forward/backward on an
+	// explicit window without any parameter update. The caller is responsible
+	// for quiescing gradients around it (Adam zeroes them after every step).
+	void ForwardWindow(const Vector<int>& tok, MiniMat& out_logits);
+	void BackwardWindow(const Vector<int>& tok, const MiniMat& d_logits);
+
 private:
 	enum { NPARAMS = 11 };
 	MiniMat* params[NPARAMS];
@@ -90,8 +96,6 @@ private:
 	MiniMat d_logits_buf;                              // harness: normalized dL/dlogits
 	void InitParams();
 	void AdamStep();
-	void ForwardWindow(const Vector<int>& tok, MiniMat& out_logits);
-	void BackwardWindow(const Vector<int>& tok, const MiniMat& d_logits);
 };
 
 #endif

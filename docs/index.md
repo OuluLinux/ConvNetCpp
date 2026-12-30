@@ -54,3 +54,6 @@ Screenshot of [WaterWorld: Deep Q Learning Demo](http://cs.stanford.edu/people/k
 Screenshot of [Deep Recurrent Nets character generation demo](http://cs.stanford.edu/people/karpathy/recurrentjs/) translated to ConvNetC++.
 ![Deep Recurrent Nets character generation demo](https://github.com/sppp/ConvNetCpp/raw/master/docs/chargen.jpg)
 
+Screenshot of the MiniTransformer example: a hand-rolled causal self-attention network (syllable-subword tokenizer, manual backprop and Adam) trained on Alice in Wonderland, visualizing its internals live — attention heatmap over the inspect window, next-token distribution against the true continuation, pre-Adam gradient norms per parameter block, and the rolling training-loss curve.
+![MiniTransformer example](https://github.com/sppp/ConvNetCpp/raw/master/docs/minitransformer.jpg)
+

@@ -71,6 +71,12 @@ struct MiniTransformerNet {
 	double TrainStep(int start);                       // one window, returns its loss
 	String Generate(const String& prompt, int count, double temperature);
 
+	// Inspection hooks for the GUI's live panels: a forward/backward on an
+	// explicit window without any parameter update. The caller is responsible
+	// for quiescing gradients around it (Adam zeroes them after every step).
+	void ForwardWindow(const Vector<int>& tok, MiniMat& out_logits);
+	void BackwardWindow(const Vector<int>& tok, const MiniMat& d_logits);
+
 private:
 	enum { NPARAMS = 11 };
 	MiniMat* params[NPARAMS];
@@ -79,8 +85,6 @@ private:
 	int param_n = 0;
 	void InitParams();
 	void AdamStep();
-	void ForwardWindow(const Vector<int>& tok, MiniMat& out_logits);
-	void BackwardWindow(const Vector<int>& tok, const MiniMat& d_logits);
 };
 
 // Headless verification: trains briefly, requires the loss to collapse and
