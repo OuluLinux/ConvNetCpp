@@ -3,6 +3,7 @@
 #include "RefNet.h"
 
 #include <math.h>
+#include <stdlib.h>
 
 // OpenMP is opportunistic here: MT_PAR_FOR expands to nothing unless the
 // package is compiled with -fopenmp (_OPENMP defined), so default builds stay
@@ -17,7 +18,14 @@
 // Corpus + tiny linear-algebra helpers
 // ---------------------------------------------------------------------------
 
-String GetMiniTransformerCorpus() {
+// Training dataset: a plain text file so it can be viewed and extended
+// without recompiling. Override order: $MINITRANSFORMER_CORPUS, then
+// ./corpus.txt, then <exe dir>/corpus.txt; the embedded zero-config default
+// applies when none exists. GetMiniTransformerCorpusSource() reports which
+// one was actually used, so every run is self-describing.
+static String g_corpus_source = "embedded default";
+
+static String EmbeddedCorpus() {
 	// Opening of Alice in Wonderland (public domain), punctuation stripped so
 	// the vocabulary stays toy-sized.
 	return "alice was beginning to get very tired of sitting by her sister on "
@@ -29,6 +37,35 @@ String GetMiniTransformerCorpus() {
 	       "and stupid whether the pleasure of making a daisy chain would be "
 	       "worth the trouble of getting up and picking the daisies when "
 	       "suddenly a white rabbit with pink eyes ran close by her";
+}
+
+String GetMiniTransformerCorpus() {
+	static String cache;
+	static bool resolved = false;
+	if (resolved)
+		return cache;
+	resolved = true;
+
+	Vector<String> candidates;
+	const char* env = getenv("MINITRANSFORMER_CORPUS");
+	if (env && env[0])
+		candidates.Add(String(env));
+	candidates.Add("corpus.txt");
+	candidates.Add(GetExeDirFile("corpus.txt"));
+	for (int i = 0; i < candidates.GetCount(); i++) {
+		if (FileExists(candidates[i])) {
+			g_corpus_source = candidates[i];
+			cache = LoadFile(candidates[i]);
+			return cache;
+		}
+	}
+	cache = EmbeddedCorpus();
+	return cache;
+}
+
+String GetMiniTransformerCorpusSource() {
+	GetMiniTransformerCorpus();   // resolve first so the source matches the corpus
+	return g_corpus_source;
 }
 
 static MiniMat Trans(const MiniMat& m) {

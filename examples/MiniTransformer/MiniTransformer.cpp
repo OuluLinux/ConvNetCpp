@@ -1,5 +1,19 @@
 #include "MiniTransformer.h"
 
+// Renders the discovered vocabulary so the tokens found in the training
+// dataset are directly viewable; control characters from a custom corpus
+// become '?' to keep the display clean.
+static String TokensView(const String& vocab) {
+	String s;
+	for (int i = 0; i < vocab.GetCount(); i++) {
+		if (i)
+			s += ' ';
+		int ch = vocab[i];
+		s += (ch >= 32 && ch < 127) ? ch : '?';
+	}
+	return s;
+}
+
 // ---------------------------------------------------------------------------
 // GUI shell
 // ---------------------------------------------------------------------------
@@ -32,9 +46,11 @@ MiniTransformerWindow::MiniTransformerWindow() {
 
 void MiniTransformerWindow::Init() {
 	net.Build(GetMiniTransformerCorpus());
-	String init_msg = Format("vocab=%d chars, %d windows — press Train", net.V,
-	                         net.corpus_idx.GetCount() - MiniTransformerNet::WIN);
-	status_label.SetText(init_msg);
+	String src = GetMiniTransformerCorpusSource();
+	status_label.SetText(Format("corpus=%s, %d windows — press Train", src,
+	                            net.corpus_idx.GetCount() - MiniTransformerNet::WIN));
+	log.Set(Format("Training dataset (%s)\nfound %d tokens:\n%s\n\nPress Train to start,",
+	               src, net.V, TokensView(net.vocab)));
 }
 
 void MiniTransformerWindow::TrainClick() {

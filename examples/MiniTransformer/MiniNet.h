@@ -11,8 +11,10 @@ using namespace Upp;
 // classic single-file ConvNetJS toys. GUI-independent by design; the console
 // self-test and the GUI shell share this exact code.
 
-// Fixed public-domain training text shared by the GUI and the self-test
+// Training dataset: loaded from $MINITRANSFORMER_CORPUS, ./corpus.txt or
+// <exe dir>/corpus.txt when present, embedded public-domain default otherwise
 String GetMiniTransformerCorpus();
+String GetMiniTransformerCorpusSource();   // which source was actually used
 
 struct MiniMat {
 	int r = 0, c = 0;

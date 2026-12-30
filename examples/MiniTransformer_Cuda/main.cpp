@@ -35,6 +35,21 @@ static String Sci(double v)
 	return String(b);
 }
 
+// Renders the discovered vocabulary so the tokens found in the training
+// dataset are directly viewable; control characters from a custom corpus
+// become '?' to keep the display clean.
+static String TokensView(const String& vocab)
+{
+	String s;
+	for (int i = 0; i < vocab.GetCount(); i++) {
+		if (i)
+			s += ' ';
+		int ch = vocab[i];
+		s += (ch >= 32 && ch < 127) ? ch : '?';
+	}
+	return s;
+}
+
 static const char* PARAM_NAMES[NPAMS] = {
 	"Wte", "Wpos", "Wq", "Wk", "Wv", "Wo", "W1", "b1", "W2", "b2", "Wh"
 };
@@ -181,6 +196,7 @@ static bool RunConvergence(GpuRuntime& rt)
 	CudaMiniTransformer net(rt);
 	net.Build(GetMiniTransformerCorpus(), B);
 	net.SeedInit(42);
+	Cout() << "tokens (" << net.V << "): " << TokensView(net.vocab) << "\n";
 
 	std::mt19937 rng(1234);
 	int max_start = net.corpus_idx.GetCount() - T - 1;
@@ -344,6 +360,7 @@ CONSOLE_APP_MAIN
 	Cout() << "GPU: " << rt.device_name << "  sm_" << rt.sm_major << rt.sm_minor
 	       << "  SMs=" << rt.sm_count << "  NVRTC compile " << Fix(rt.compile_ms, 3)
 	       << "s\n";
+	Cout() << "corpus: " << GetMiniTransformerCorpusSource() << "\n";
 
 	bool ok_eq = RunEquivalence(rt);
 	bool ok_conv = RunConvergence(rt);

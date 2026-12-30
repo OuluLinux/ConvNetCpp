@@ -40,6 +40,21 @@ static String Sci(double v)
 	return String(b);
 }
 
+// Renders the discovered vocabulary so the tokens found in the training
+// dataset are directly viewable; control characters from a custom corpus
+// become '?' to keep the display clean.
+static String TokensView(const String& vocab)
+{
+	String s;
+	for (int i = 0; i < vocab.GetCount(); i++) {
+		if (i)
+			s += ' ';
+		int ch = vocab[i];
+		s += (ch >= 32 && ch < 127) ? ch : '?';
+	}
+	return s;
+}
+
 static const char* PARAM_NAMES[NPAMS] = {
 	"Wte", "Wpos", "Wq", "Wk", "Wv", "Wo", "W1", "b1", "W2", "b2", "Wh"
 };
@@ -171,6 +186,7 @@ static bool RunConvergence(GlRuntime& rt)
 	GlMiniTransformer net(rt);
 	net.Build(GetMiniTransformerCorpus(), B);
 	net.SeedInit(42);
+	Cout() << "tokens (" << net.V << "): " << TokensView(net.vocab) << "\n";
 
 	std::mt19937 rng(1234);
 	int max_start = net.corpus_idx.GetCount() - T - 1;
@@ -332,6 +348,7 @@ CONSOLE_APP_MAIN
 	rt.Init();
 	Cout() << "GL backend: " << rt.renderer << "  (" << rt.api_version << ")\n";
 	Cout() << "EGL vendor: " << rt.egl_vendor << "  platform: " << rt.platform << "\n";
+	Cout() << "corpus: " << GetMiniTransformerCorpusSource() << "\n";
 
 	bool ok_eq = RunEquivalence(rt);
 	bool ok_conv = RunConvergence(rt);
