@@ -523,8 +523,16 @@ void TokenPane::Paint(Draw& d) {
 	Font note_f = SansSerif(12);
 	Font chip_f = SansSerifZ(11);
 	Color ink(30, 30, 40);
-	const int m = 8, sep_w = 7;              // thin separator rule between chips
+	const int m = 8, sep_w = 1;              // single-pixel divider between chips
 	int ch_h = chip_f.GetHeight() + 6;
+	// Space tokens render as an unmistakably wide '_' chip so word boundaries
+	// are always visible in the stream.
+	auto tokw = [&](int k) {
+		int w = GetTextSize(toks[k], chip_f).cx + 10;
+		if (toks[k] == "_")
+			w = max(w, 24);
+		return w;
+	};
 	int pitch = ch_h + 4;
 
 	// Wrap the prose notes first; the token stream starts below them.
@@ -564,7 +572,7 @@ void TokenPane::Paint(Draw& d) {
 	Vector<int> lstart, lend;
 	int xw = 0;
 	for (int k = 0; k < toks.GetCount(); k++) {
-		int tw = GetTextSize(toks[k], chip_f).cx + 10;
+		int tw = tokw(k);
 		if (lstart.IsEmpty() || xw + tw + sep_w > W - 2 * m) {
 			lstart.Add(k);                // fresh row starting at k
 			lend.Add(k);
@@ -595,11 +603,13 @@ void TokenPane::Paint(Draw& d) {
 			continue;
 		int x = m;
 		for (int k = lstart[r]; k <= lend[r]; k++) {
-			int tw = GetTextSize(toks[k], chip_f).cx + 10;
+			int tw = tokw(k);
 			if (k > lstart[r])
-				d.DrawLine(x - sep_w / 2, y + 2, x - sep_w / 2, y + ch_h - 2, 1, Color(140, 140, 148));
+				d.DrawLine(x - sep_w, y + 1, x - sep_w, y + ch_h - 2, 1, Color(120, 122, 130));
 			Color fill = Color(240, 240, 243);
-			if (k < tp.GetCount() && tp[k] >= 0)
+			if (toks[k] == "_")
+				fill = Color(213, 214, 226);   // space token: distinct cool-grey chip
+			else if (k < tp.GetCount() && tp[k] >= 0)
 				fill = PTINT[int(DClamp(tp[k] / pmax, 0, 0.999) * 5)];
 			d.DrawRect(x, y, tw, ch_h, fill);
 			BoxAt(d, x, y, tw, ch_h, Color(155, 160, 158));
@@ -639,6 +649,43 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	vsplit_rows.SetPos(5000);
 	hsplit_top.SetPos(5000);
 	hsplit_bot.SetPos(6000);              // prediction bars get the wider share so captions fit
+
+	// Left control column of the Panels page: labeled sliders for the live
+	// Adam/lr knobs, then Option checkboxes toggling MiniNet's deliberate
+	// degradations (engine-side abl_* flags guard forward AND backward).
+	knob_head.SetLabel("training knobs");
+	ctrl_col.Add(knob_head.LeftPos(6).TopPos(6));
+	ctrl_col.Add(lr_label.LeftPos(6).TopPos(24));
+	ctrl_col.Add(lr_slide.HSizePosZ(6, 6).TopPos(40, 22));
+	ctrl_col.Add(b1_label.LeftPos(6).TopPos(66));
+	ctrl_col.Add(b1_slide.HSizePosZ(6, 6).TopPos(82, 22));
+	ctrl_col.Add(b2_label.LeftPos(6).TopPos(108));
+	ctrl_col.Add(b2_slide.HSizePosZ(6, 6).TopPos(124, 22));
+	deg_head.SetLabel("degrade (compare):");
+	ctrl_col.Add(deg_head.LeftPos(6).TopPos(152));
+	opt_causal.SetLabel("causal mask");
+	opt_resid.SetLabel("residuals");
+	opt_pos.SetLabel("position emb.");
+	opt_relu.SetLabel("ReLU FFN");
+	ctrl_col.Add(opt_causal.LeftPos(6).TopPos(170));
+	ctrl_col.Add(opt_resid.LeftPos(6).TopPos(192));
+	ctrl_col.Add(opt_pos.LeftPos(6).TopPos(214));
+	ctrl_col.Add(opt_relu.LeftPos(6).TopPos(236));
+	hint_label.SetLabel("checked = feature on");
+	ctrl_col.Add(hint_label.LeftPos(6).TopPos(260));
+
+	lr_slide.MinMax(0, 500);      lr_slide.SetData(100);    lr_slide <<= THISBACK(LrSlide);
+	b1_slide.MinMax(50, 999);     b1_slide.SetData(900);    b1_slide <<= THISBACK(BetaSlides);
+	b2_slide.MinMax(9000, 9999);  b2_slide.SetData(9990);   b2_slide <<= THISBACK(BetaSlides);
+	opt_causal.Set(1);            opt_causal <<= THISBACK(AblSlide);
+	opt_resid.Set(1);             opt_resid <<= THISBACK(AblSlide);
+	opt_pos.Set(1);               opt_pos <<= THISBACK(AblSlide);
+	opt_relu.Set(1);              opt_relu <<= THISBACK(AblSlide);
+	LrSlide();                    BetaSlides();             AblSlide();
+
+	side_split.Horz(ctrl_col, hsplit_grid);
+	side_split.SetPos(1500);               // ~15% controls column
+	side_split.SetMinPixels(0, 180);       // labels must stay readable
 	// Two tabs: the panel set, and the full-width pipeline schematic. The
 	// schematic owns a whole tab because a honest topology view (residual
 	// arcs + parameter chips) never fits a splitter row gracefully.
@@ -661,7 +708,7 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	// (blank-map mystery). Added first, its body just becomes the pane
 	// backdrop underneath the anchored pages.
 	Add(pages.HSizePos().VSizePos(4, 84));
-	Add(hsplit_grid.HSizePos().VSizePos(strip, 84));
+	Add(side_split.HSizePos().VSizePos(strip, 84));
 	Add(map_host.HSizePos().VSizePos(strip, 84));
 	map_host.Hide();
 	// MINITRANSFORMER_TAB=<n> picks the startup tab, same deterministic-
@@ -922,7 +969,7 @@ void MiniTransformerWindow::FillGenSnapshot(const Vector<int>& hist, const Strin
 void MiniTransformerWindow::PageChanged() {
 	bool map = pages.Get() == 1;
 	map_host.Show(map);
-	hsplit_grid.Show(!map);
+	side_split.Show(!map);
 }
 
 // UI-thread publisher: copies the locked snapshots into the widgets.
@@ -1032,15 +1079,56 @@ void MiniTransformerWindow::PublishSnap() {
 	RefreshStatus();
 }
 
+void MiniTransformerWindow::LrSlide() {
+	double lr = (double)lr_slide.GetData() * 0.0001;
+	lock.Enter();
+	net.learning_rate = lr;
+	lock.Leave();
+	lr_label.SetLabel("learning rate " + FN(lr, 4));
+}
+
+void MiniTransformerWindow::BetaSlides() {
+	double b1 = (double)b1_slide.GetData() / 1000.0;
+	double b2 = (double)b2_slide.GetData() / 10000.0;
+	lock.Enter();
+	net.adam_beta1 = b1;
+	net.adam_beta2 = b2;
+	lock.Leave();
+	b1_label.SetLabel("adam beta1 " + FN(b1, 3));
+	b2_label.SetLabel("adam beta2 " + FN(b2, 4));
+}
+
+void MiniTransformerWindow::AblSlide() {
+	lock.Enter();
+	net.abl_causal_mask = opt_causal.Get() != 0;
+	net.abl_residual    = opt_resid.Get() != 0;
+	net.abl_pos_enc     = opt_pos.Get() != 0;
+	net.abl_relu        = opt_relu.Get() != 0;
+	lock.Leave();
+	RefreshStatus();
+}
+
 void MiniTransformerWindow::RefreshStatus() {
 	double loss;
 	bool stp;
+	bool ac, ar, ap, al;
 	lock.Enter();
 	loss = net.last_loss;
 	stp = stopped;
+	ac = net.abl_causal_mask;
+	ar = net.abl_residual;
+	ap = net.abl_pos_enc;
+	al = net.abl_relu;
 	lock.Leave();
 	String msg = "loss " + FN(loss, 4) + "   steps " + IntStr(loss_hist.GetCount())
 	           + (stp ? "   [idle]" : "");
+	String deg;
+	if (!ac) deg += " no-causal-mask";
+	if (!ar) deg += " no-residuals";
+	if (!ap) deg += " no-posenc";
+	if (!al) deg += " linear-ffn";
+	if (!deg.IsEmpty())
+		msg += "   [degraded:" + deg + "]";
 	status_label.SetText(msg);
 }
 
@@ -1075,7 +1163,7 @@ void MiniTransformerWindow::GenerateClick() {
 	}
 	Vector<String> onotes;
 	onotes.Add(String("sampled ") + IntStr(sc) + " tokens from \"" + prompt
-	          + "\" (temperature 0.75) — chip tint = sampling probability of the pick");
+	          + "\" (temperature 0.75) — tint = sampling probability; '_' = space token");
 	onotes.Add("relative to the likeliest token in this sample; mouse wheel scrolls.");
 	output_pane.Set(onotes, otoks, otp);
 	// The snapshots changed under Generate — push them to the widgets.

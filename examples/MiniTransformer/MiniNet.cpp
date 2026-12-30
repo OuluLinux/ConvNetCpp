@@ -313,18 +313,21 @@ void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logi
 	// Token + positional embeddings
 	for (int t = 0; t < T; t++)
 		for (int e = 0; e < DIM; e++)
-			x0(t, e) = Wte(tok[t], e) + Wpos(t, e);
+			x0(t, e) = Wte(tok[t], e) + (abl_pos_enc ? Wpos(t, e) : 0.0);
 
 	MM(x0, Wq, q);
 	MM(x0, Wk, k);
 	MM(x0, Wv, v);
 
-	// Causal scaled dot-product attention (scores stored in att, then softmaxed)
+	// Causal scaled dot-product attention (scores stored in att, then
+	// softmaxed). The causal ablation widens every row to the full window,
+	// leaking future tokens into training.
 	att.Zero();
 	MT_PAR_FOR
 	for (int t = 0; t < T; t++) {
+		int umax = abl_causal_mask ? t : T - 1;
 		double mx = -1e300;
-		for (int u = 0; u <= t; u++) {
+		for (int u = 0; u <= umax; u++) {
 			double s = 0.0;
 			for (int a = 0; a < DIM; a++)
 				s += q(t, a) * k(u, a);
@@ -332,11 +335,11 @@ void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logi
 			mx = max(mx, att(t, u));
 		}
 		double sum = 0.0;
-		for (int u = 0; u <= t; u++) {
+		for (int u = 0; u <= umax; u++) {
 			att(t, u) = exp(att(t, u) - mx);
 			sum += att(t, u);
 		}
-		for (int u = 0; u <= t; u++)
+		for (int u = 0; u <= umax; u++)
 			att(t, u) /= sum;
 	}
 
@@ -348,7 +351,7 @@ void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logi
 		MM(ctx, Wo, proj);
 		for (int t = 0; t < T; t++)
 			for (int e = 0; e < DIM; e++)
-				x1(t, e) = x0(t, e) + proj(t, e);
+				x1(t, e) = (abl_residual ? x0(t, e) : 0.0) + proj(t, e);
 	}
 
 	// Feed-forward block: h1 = relu(x1*W1 + b1); x2 = x1 + h1*W2 + b2
@@ -359,12 +362,12 @@ void MiniTransformerNet::ForwardWindow(const Vector<int>& tok, MiniMat& out_logi
 			for (int e = 0; e < DIM; e++)
 				s += x1(t, e) * W1(e, f);
 			pre1(t, f) = s;
-			h1(t, f) = max(0.0, s);
+			h1(t, f) = abl_relu ? max(0.0, s) : s;
 		}
 	MT_PAR_FOR
 	for (int t = 0; t < T; t++)
 		for (int e = 0; e < DIM; e++) {
-			double s = x1(t, e) + b2(0, e);
+			double s = (abl_residual ? x1(t, e) : 0.0) + b2(0, e);
 			for (int f = 0; f < FFN; f++)
 				s += h1(t, f) * W2(f, e);
 			x2(t, e) = s;
@@ -394,10 +397,11 @@ void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d
 
 	MiniMat dh1(T, FFN);
 	MulWT(dx2, W2, dh1);
-	for (int t = 0; t < T; t++)
-		for (int f = 0; f < FFN; f++)
-			if (pre1(t, f) <= 0.0)
-				dh1(t, f) = 0.0;
+	if (abl_relu)   // identity-activation ablation: derivative never zero
+		for (int t = 0; t < T; t++)
+			for (int f = 0; f < FFN; f++)
+				if (pre1(t, f) <= 0.0)
+					dh1(t, f) = 0.0;
 	GradWT(x1, dh1, gW1);
 	for (int f = 0; f < FFN; f++) {
 		double s = 0.0;
@@ -406,12 +410,13 @@ void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d
 		gb1(0, f) += s;
 	}
 
-	// Residual merge: dx1 = dx2 + dh1 * W1^T
+	// Residual merge: dx1 = dx2 + dh1 * W1^T (skip term only when residuals on)
 	MiniMat dx1(T, D);
 	MulWT(dh1, W1, dx1);
-	for (int t = 0; t < T; t++)
-		for (int e = 0; e < D; e++)
-			dx1(t, e) += dx2(t, e);
+	if (abl_residual)
+		for (int t = 0; t < T; t++)
+			for (int e = 0; e < D; e++)
+				dx1(t, e) += dx2(t, e);
 
 	// Attention output projection: x1 += ctx * Wo
 	GradWT(ctx, dx1, gWo);
@@ -458,9 +463,10 @@ void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d
 		for (int a = 0; a < D; a++)
 			dx0(t, a) += tmp(t, a);
 	// Residual skip: x1 = x0 + proj, so dx1 also flows straight into x0
-	for (int t = 0; t < T; t++)
-		for (int a = 0; a < D; a++)
-			dx0(t, a) += dx1(t, a);
+	if (abl_residual)
+		for (int t = 0; t < T; t++)
+			for (int a = 0; a < D; a++)
+				dx0(t, a) += dx1(t, a);
 
 	// q/k/v projections take x0 as their input, so the weight gradients are
 	// x0^T * dq/dk/dv (not q^T/k^T/v^T times the output gradients)
@@ -472,13 +478,14 @@ void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d
 	for (int t = 0; t < T; t++)
 		for (int e = 0; e < D; e++) {
 			gWte(tok[t], e) += dx0(t, e);
-			gWpos(t, e) += dx0(t, e);
+			if (abl_pos_enc)   // Wpos is out of the graph when the ablation is on
+				gWpos(t, e) += dx0(t, e);
 		}
 }
 
 void MiniTransformerNet::AdamStep() {
 	step_count++;
-	const double beta1 = 0.9, beta2 = 0.999, eps = 1e-8;
+	const double beta1 = adam_beta1, beta2 = adam_beta2, eps = 1e-8;
 	double c1 = 1.0 - pow(beta1, step_count);
 	double c2 = 1.0 - pow(beta2, step_count);
 	for (int i = 0; i < param_n; i++) {

@@ -51,8 +51,18 @@ struct MiniTransformerNet {
 	int V = 0;                  // vocabulary size
 
 	double learning_rate = 0.01;
+	double adam_beta1 = 0.9, adam_beta2 = 0.999;   // live-adjustable Adam moments
 	int step_count = 0;
 	double last_loss = 0.0;
+
+	// Intentional degradations for comparative experiments — each disables an
+	// essential component in BOTH forward and backward, so the loss curve (and
+	// generated text) shows what removing it costs. Defaults keep the original
+	// math bit-identical; the GUI's option column flips them at runtime.
+	bool abl_causal_mask = true;   // off = queries may attend to future tokens (train-time leak)
+	bool abl_residual    = true;   // off = both residual skips removed (x0->x1 and x1->x2)
+	bool abl_pos_enc     = true;   // off = no positional embedding (orderless bag of syllables)
+	bool abl_relu        = true;   // off = FFN activation replaced by identity (linear collapse)
 
 	// Parameters
 	MiniMat Wte, Wpos;          // token / positional embeddings, VxD and WINxD

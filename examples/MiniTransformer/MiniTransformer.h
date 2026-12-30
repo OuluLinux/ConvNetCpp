@@ -130,6 +130,19 @@ struct MiniTransformerWindow : public TopWindow {
 	BarList next_dist, grad_bars;
 	LossCurve loss_curve;
 
+	// Live training knobs on the Panels page: a left column with three
+	// labeled sliders (learning rate, Adam betas) plus four Option checkboxes
+	// toggling MiniNet's deliberate degradations, so any run can be compared
+	// against its intact baseline.
+	Splitter side_split;              // [control column | panel grid]
+	Ctrl ctrl_col;
+	Label knob_head, lr_label, b1_label, b2_label, deg_head, hint_label;
+	SliderCtrl lr_slide, b1_slide, b2_slide;
+	Option opt_causal, opt_resid, opt_pos, opt_relu;
+	void LrSlide();
+	void BetaSlides();
+	void AblSlide();
+
 	// The panel set lives as one tab; the pipeline map gets its own full-width
 	// tab so the schematic never has to squeeze into a splitter row.
 	TabCtrl pages;
