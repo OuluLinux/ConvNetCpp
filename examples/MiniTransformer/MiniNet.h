@@ -50,8 +50,10 @@ struct MiniTransformerNet {
 	Vector<int> corpus_idx;     // corpus tokens as vocabulary indices
 	int V = 0;                  // vocabulary size
 
+	enum { UP_ADAM, UP_RMSPROP, UP_SGD_MOM, UP_ADAGRAD };
+	int updater = UP_ADAM;        // weight-update algorithm (GUI droplist)
 	double learning_rate = 0.01;
-	double adam_beta1 = 0.9, adam_beta2 = 0.999;   // live-adjustable Adam moments
+	double adam_beta1 = 0.9, adam_beta2 = 0.999;   // live-adjustable optimizer knobs
 	int step_count = 0;
 	double last_loss = 0.0;
 

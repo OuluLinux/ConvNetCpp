@@ -136,12 +136,16 @@ struct MiniTransformerWindow : public TopWindow {
 	// against its intact baseline.
 	Splitter side_split;              // [control column | panel grid]
 	Ctrl ctrl_col;
-	Label knob_head, lr_label, b1_label, b2_label, deg_head, hint_label;
+	Label knob_head, learner_label, lr_label, b1_label, b2_label, deg_head, hint_label;
+	DropList updater_dl;              // weight-update algorithm choice
+	Button reset_button;
 	SliderCtrl lr_slide, b1_slide, b2_slide;
 	Option opt_causal, opt_resid, opt_pos, opt_relu;
 	void LrSlide();
 	void BetaSlides();
+	void UpdaterChanged();
 	void AblSlide();
+	void ResetClick();
 
 	// The panel set lives as one tab; the pipeline map gets its own full-width
 	// tab so the schematic never has to squeeze into a splitter row.

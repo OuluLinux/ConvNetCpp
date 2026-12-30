@@ -483,22 +483,41 @@ void MiniTransformerNet::BackwardWindow(const Vector<int>& tok, const MiniMat& d
 		}
 }
 
+// Weight update for the selected algorithm. All four consume the same
+// gradient buffer and zero it afterwards; adam_beta1 doubles as RMSProp's
+// decay and SGD's momentum, adam_beta2 is Adam-only, so the GUI droplist
+// plus the two sliders cover every branch without per-algorithm widgets.
 void MiniTransformerNet::AdamStep() {
 	step_count++;
 	const double beta1 = adam_beta1, beta2 = adam_beta2, eps = 1e-8;
-	double c1 = 1.0 - pow(beta1, step_count);
-	double c2 = 1.0 - pow(beta2, step_count);
+	const bool bias_corr = updater == UP_ADAM;
+	double c1 = bias_corr ? 1.0 - pow(beta1, step_count) : 1.0;
+	double c2 = bias_corr ? 1.0 - pow(beta2, step_count) : 1.0;
 	for (int i = 0; i < param_n; i++) {
 		MiniMat& p  = *params[i];
 		MiniMat& g  = *grad_params[i];
 		MiniMat& m  = mom1[i];
 		MiniMat& vv = mom2[i];
 		for (int j = 0; j < p.d.GetCount(); j++) {
-			m.d[j]  = beta1 * m.d[j]  + (1.0 - beta1) * g.d[j];
-			vv.d[j] = beta2 * vv.d[j] + (1.0 - beta2) * g.d[j] * g.d[j];
-			double mh = m.d[j] / c1;
-			double vh = vv.d[j] / c2;
-			p.d[j] -= learning_rate * mh / (sqrt(vh) + eps);
+			switch (updater) {
+			case UP_RMSPROP:
+				vv.d[j] = beta1 * vv.d[j] + (1.0 - beta1) * g.d[j] * g.d[j];
+				p.d[j] -= learning_rate * g.d[j] / (sqrt(vv.d[j]) + eps);
+				break;
+			case UP_SGD_MOM:
+				m.d[j] = beta1 * m.d[j] + g.d[j];
+				p.d[j] -= learning_rate * m.d[j];
+				break;
+			case UP_ADAGRAD:
+				vv.d[j] += g.d[j] * g.d[j];
+				p.d[j] -= learning_rate * g.d[j] / (sqrt(vv.d[j]) + eps);
+				break;
+			default:   // UP_ADAM
+				m.d[j]  = beta1 * m.d[j]  + (1.0 - beta1) * g.d[j];
+				vv.d[j] = beta2 * vv.d[j] + (1.0 - beta2) * g.d[j] * g.d[j];
+				p.d[j] -= learning_rate * (m.d[j] / c1) / (sqrt(vv.d[j] / c2) + eps);
+				break;
+			}
 			g.d[j] = 0.0;
 		}
 	}

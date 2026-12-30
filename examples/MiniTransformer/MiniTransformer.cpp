@@ -654,34 +654,53 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	// Adam/lr knobs, then Option checkboxes toggling MiniNet's deliberate
 	// degradations (engine-side abl_* flags guard forward AND backward).
 	knob_head.SetLabel("training knobs");
+	learner_label.SetLabel("learner:");
 	ctrl_col.Add(knob_head.LeftPos(6).TopPos(6));
-	ctrl_col.Add(lr_label.LeftPos(6).TopPos(24));
-	ctrl_col.Add(lr_slide.HSizePosZ(6, 6).TopPos(40, 22));
-	ctrl_col.Add(b1_label.LeftPos(6).TopPos(66));
-	ctrl_col.Add(b1_slide.HSizePosZ(6, 6).TopPos(82, 22));
-	ctrl_col.Add(b2_label.LeftPos(6).TopPos(108));
-	ctrl_col.Add(b2_slide.HSizePosZ(6, 6).TopPos(124, 22));
+	ctrl_col.Add(learner_label.LeftPos(6).TopPos(24));
+	updater_dl.Add("Adam").Add("RMSProp").Add("SGD+momentum").Add("Adagrad");
+	ctrl_col.Add(updater_dl.HSizePosZ(6, 6).TopPos(40, 24));
+	ctrl_col.Add(lr_label.LeftPos(6).TopPos(70));
+	ctrl_col.Add(lr_slide.HSizePosZ(6, 6).TopPos(86, 22));
+	ctrl_col.Add(b1_label.LeftPos(6).TopPos(112));
+	ctrl_col.Add(b1_slide.HSizePosZ(6, 6).TopPos(128, 22));
+	ctrl_col.Add(b2_label.LeftPos(6).TopPos(154));
+	ctrl_col.Add(b2_slide.HSizePosZ(6, 6).TopPos(170, 22));
 	deg_head.SetLabel("degrade (compare):");
-	ctrl_col.Add(deg_head.LeftPos(6).TopPos(152));
+	ctrl_col.Add(deg_head.LeftPos(6).TopPos(196));
 	opt_causal.SetLabel("causal mask");
 	opt_resid.SetLabel("residuals");
 	opt_pos.SetLabel("position emb.");
 	opt_relu.SetLabel("ReLU FFN");
-	ctrl_col.Add(opt_causal.LeftPos(6).TopPos(170));
-	ctrl_col.Add(opt_resid.LeftPos(6).TopPos(192));
-	ctrl_col.Add(opt_pos.LeftPos(6).TopPos(214));
-	ctrl_col.Add(opt_relu.LeftPos(6).TopPos(236));
+	ctrl_col.Add(opt_causal.LeftPos(6).TopPos(214));
+	ctrl_col.Add(opt_resid.LeftPos(6).TopPos(236));
+	ctrl_col.Add(opt_pos.LeftPos(6).TopPos(258));
+	ctrl_col.Add(opt_relu.LeftPos(6).TopPos(280));
 	hint_label.SetLabel("checked = feature on");
-	ctrl_col.Add(hint_label.LeftPos(6).TopPos(260));
+	ctrl_col.Add(hint_label.LeftPos(6).TopPos(304));
+	reset_button.SetLabel("Reset weights");
+	ctrl_col.Add(reset_button.HSizePosZ(6, 6).TopPos(326, 26));
+
+	// Hover tips (Ctrl::Tip feeds this build's global tooltip system)
+	updater_dl.Tip("Weight-update algorithm applied by every TrainStep. beta1 doubles as RMSProp's decay / SGD's momentum; beta2 is Adam-only.");
+	lr_slide.Tip("Learning rate: step size per update (0 – 0.05). Too high diverges, too low crawls — watch the loss curve.");
+	b1_slide.Tip("Adam: beta1, first-moment EMA (0.05 – 0.999). Same slider is RMSProp's decay and SGD+momentum's friction.");
+	b2_slide.Tip("Adam-only: beta2, second-moment EMA (0.9 – 0.9999). Grayed out for the other learners.");
+	opt_causal.Tip("ON = causal mask: a query may attend only to past tokens. OFF leaks future tokens into training — the train loss then lies while samples stay bad.");
+	opt_resid.Tip("ON = residual connections (x0->x1 and x1->x2). OFF removes both skip paths; optimization gets much harder on this tiny net.");
+	opt_pos.Tip("ON = positional embeddings. OFF turns the model into an orderless bag of syllables — grammar collapses.");
+	opt_relu.Tip("ON = ReLU in the feed-forward block. OFF stacks two linear maps that collapse to one — shows why the nonlinearity matters.");
+	reset_button.Tip("Stop training, re-initialize all weights and optimizer moments, clear the loss history. Hyperparameters and ablations stay as set.");
 
 	lr_slide.MinMax(0, 500);      lr_slide.SetData(100);    lr_slide <<= THISBACK(LrSlide);
 	b1_slide.MinMax(50, 999);     b1_slide.SetData(900);    b1_slide <<= THISBACK(BetaSlides);
 	b2_slide.MinMax(9000, 9999);  b2_slide.SetData(9990);   b2_slide <<= THISBACK(BetaSlides);
+	updater_dl.GoBegin();         updater_dl <<= THISBACK(UpdaterChanged);
 	opt_causal.Set(1);            opt_causal <<= THISBACK(AblSlide);
 	opt_resid.Set(1);             opt_resid <<= THISBACK(AblSlide);
 	opt_pos.Set(1);               opt_pos <<= THISBACK(AblSlide);
 	opt_relu.Set(1);              opt_relu <<= THISBACK(AblSlide);
-	LrSlide();                    BetaSlides();             AblSlide();
+	reset_button << THISBACK(ResetClick);
+	LrSlide();                    BetaSlides();             UpdaterChanged();   AblSlide();
 
 	side_split.Horz(ctrl_col, hsplit_grid);
 	side_split.SetPos(1500);               // ~15% controls column
@@ -1094,8 +1113,53 @@ void MiniTransformerWindow::BetaSlides() {
 	net.adam_beta1 = b1;
 	net.adam_beta2 = b2;
 	lock.Leave();
-	b1_label.SetLabel("adam beta1 " + FN(b1, 3));
-	b2_label.SetLabel("adam beta2 " + FN(b2, 4));
+	// The same slider means different things per learner; label it accordingly
+	int idx = updater_dl.GetIndex();
+	String p1 = idx == MiniTransformerNet::UP_RMSPROP ? "rmsprop decay "
+	          : idx == MiniTransformerNet::UP_SGD_MOM ? "sgd momentum " : "adam beta1 ";
+	String p2 = idx == MiniTransformerNet::UP_ADAGRAD ? "(unused by adagrad) " : "adam beta2 ";
+	b1_label.SetLabel(p1 + FN(b1, 3));
+	b2_label.SetLabel(p2 + FN(b2, 4));
+}
+
+void MiniTransformerWindow::UpdaterChanged() {
+	int idx = updater_dl.GetIndex();
+	if (idx < 0)
+		return;
+	bool needs_b1 = idx != MiniTransformerNet::UP_ADAGRAD;
+	bool needs_b2 = idx == MiniTransformerNet::UP_ADAM;
+	b1_slide.Enable(needs_b1);
+	b1_label.Enable(needs_b1);
+	b2_slide.Enable(needs_b2);
+	b2_label.Enable(needs_b2);
+	lock.Enter();
+	net.updater = idx;
+	lock.Leave();
+	BetaSlides();   // refresh the per-learner labels
+}
+
+// Degrading weights (diverged loss, poisoned Adam moments) needs a clean
+// slate: ask the worker to stop, wait until it has, then rebuild parameters
+// from scratch. Hyperparameters and ablation flags deliberately survive —
+// they are the experiment setup, not the damage.
+void MiniTransformerWindow::ResetClick() {
+	lock.Enter();
+	running = false;
+	while (!stopped) {           // poll until the Training loop has exited
+		lock.Leave();
+		Thread::Sleep(5);
+		lock.Enter();
+	}
+	net.Build(net.corpus);      // re-tokenize + InitParams: fresh weights & moments
+	net.last_loss = 0.0;
+	lock.Leave();
+	loss_hist.Clear();
+	loss_pub = 0;
+	lock.Enter();
+	InspectPass();
+	lock.Leave();
+	PostCallback(THISBACK(PublishSnap));
+	PostCallback(THISBACK(RefreshStatus));
 }
 
 void MiniTransformerWindow::AblSlide() {
