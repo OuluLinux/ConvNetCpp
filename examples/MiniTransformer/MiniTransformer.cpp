@@ -278,59 +278,6 @@ void LossCurve::Paint(Draw& d) {
 }
 
 // ---------------------------------------------------------------------------
-// TextPanel
-// ---------------------------------------------------------------------------
-
-void TextPanel::Set(const String& s) {
-	body = s;
-	Refresh();
-}
-
-void TextPanel::Paint(Draw& d) {
-	Size sz = GetSize();
-	d.DrawRect(sz, White());
-	Font fnt = SansSerifZ(9);
-	int t = 4;
-	if (!title.IsEmpty()) {
-		d.DrawText(4, 3, title, SansSerifZ(11), Black());
-		t = 20;
-	}
-	// Greedy word wrap into the panel body; oversized bodies keep their
-	// first fitting lines plus an overflow marker rather than silently
-	// clipping mid-word.
-	int lh = 12;
-	int maxw = sz.cx - 12;
-	int maxlines = max(1, (sz.cy - t - 6) / lh);
-	Vector<String> lines;
-	String line;
-	for (int i = 0; i <= body.GetCount(); i++) {
-		char ch = i < body.GetCount() ? body[i] : '\n';
-		if (ch == '\n') {
-			if (!line.IsEmpty()) { lines.Add(line); line = ""; }
-			lines.Add("");   // keep blank source lines
-			continue;
-		}
-		String cand = line;
-		cand += ch;
-		if (GetTextSize(cand, fnt).cx <= maxw || line.IsEmpty())
-			line = cand;
-		else {
-			lines.Add(line);
-			line = "";
-			line += ch;
-		}
-	}
-	if (!line.IsEmpty())
-		lines.Add(line);
-	int shown = min(lines.GetCount(), maxlines);
-	for (int i = 0; i < shown; i++)
-		d.DrawText(6, t + i * lh, lines[i], fnt, Color(40, 40, 46));
-	if (lines.GetCount() > shown)
-		d.DrawText(6, t + shown * lh, "...(" + IntStr(lines.GetCount() - shown) + " more lines)", fnt, Gray());
-	FrameBox(d, sz);
-}
-
-// ---------------------------------------------------------------------------
 // MiniTransformerWindow
 // ---------------------------------------------------------------------------
 
@@ -368,7 +315,7 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	next_dist.title = "next-token prediction";
 	grad_bars.title = "gradient norms (pre-Adam)";
 	loss_curve.title = "training loss";
-	log_panel.title = "output";
+	log_doc.SetFont(SansSerif(13));       // output console: generous reading size
 
 	// Resizable layout (same idiom family as PuckWorld's anchors): the grid
 	// area is one outer horizontal splitter keeping the attention heatmap on
@@ -378,7 +325,7 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	hsplit_grid.Horz(attn_grid, vsplit_rows);
 	vsplit_rows.Vert(hsplit_top, hsplit_bot);
 	hsplit_top.Horz(loss_curve, grad_bars);
-	hsplit_bot.Horz(next_dist, log_panel);
+	hsplit_bot.Horz(next_dist, log_doc);
 	hsplit_grid.SetPos(4500);               // permillage: 45% attention width
 	hsplit_grid.SetMinPixels(0, 340);       // the heatmap needs gutter room
 	vsplit_rows.SetPos(5000);
@@ -410,12 +357,14 @@ void MiniTransformerWindow::Init() {
 	String src = GetMiniTransformerCorpusSource();
 	status_label.SetText(Format("corpus=%s, %d windows — press Train", src,
 	                            net.corpus_idx.GetCount() - MiniTransformerNet::WIN));
-	log_panel.Set(Format("Training dataset (%s)\nfound %d tokens:\n%s\n\n"
-	               "Press Train to start; the panels follow a fixed inspect window\n"
-	               "so you can watch attention sharpen while training proceeds.\n"
-	               "Press Generate to sample text — the heatmap and prediction panel\n"
-	               "then switch to showing the generated context.",
-	               src, net.V, TokensView(net.vocab)));
+	log_doc.Set(Format("output\n"
+	                "------------\n"
+	                "Training dataset (%s)\nfound %d tokens:\n%s\n\n"
+	                "Press Train to start; the panels follow a fixed inspect window\n"
+	                "so you can watch attention sharpen while training proceeds.\n"
+	                "Press Generate to sample text — the heatmap and prediction panel\n"
+	                "then switch to showing the generated context.",
+	                src, net.V, TokensView(net.vocab)));
 
 	// Cache token names once for the snapshot widgets
 	snap_vocab_names.SetCount(net.V);
@@ -747,7 +696,7 @@ void MiniTransformerWindow::GenerateClick() {
 	String out = net.Generate(prompt, 400, 0.75, &hist);
 	FillGenSnapshot(hist, prompt);
 	lock.Leave();
-	log_panel.Set(out.IsEmpty() ? String("(empty sample)") : out);
+	log_doc.Set("output\n------------\n" + (out.IsEmpty() ? String("(empty sample)") : out));
 	// The snapshots changed under Generate — push them to the widgets.
 	PostCallback(THISBACK(PublishSnap));
 }

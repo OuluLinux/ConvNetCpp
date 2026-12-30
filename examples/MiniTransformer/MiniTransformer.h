@@ -61,19 +61,6 @@ public:
 	virtual void Paint(Draw& w);
 };
 
-// Read-only wrapped-text console panel (generation output, dataset notes).
-// Hand-drawn instead of TextCtrl/RichText because those kept rendering blank
-// in this shell regardless of the set content.
-class TextPanel : public Ctrl {
-	typedef TextPanel CLASSNAME;
-public:
-	String title;
-	String body;
-
-	void Set(const String& s);
-	virtual void Paint(Draw& w);
-};
-
 // ---------------------------------------------------------------------------
 // Main window
 // ---------------------------------------------------------------------------
@@ -82,7 +69,7 @@ struct MiniTransformerWindow : public TopWindow {
 	typedef MiniTransformerWindow CLASSNAME;
 
 	MiniTransformerNet net;
-	TextPanel log_panel;                  // generation output / dataset notes
+	DocEdit log_doc;                      // generation output / dataset notes
 	Label status_label;
 	Button train_button, stop_button, generate_button;
 	LineEdit prompt_edit;
