@@ -6,11 +6,46 @@
 // Small helpers (same conventions as the AttentionBands / MiniTransformer GUIs)
 // ---------------------------------------------------------------------------
 
-// U++ Format() has no float conversions; snprintf keeps numeric output exact.
+// U++ Format() has no float conversions, so numbers go through snprintf —
+// BUT NOT %f: the running app calls setlocale(fi_FI), which turns the
+// decimal separator into a comma ("0,01000"). That silently corrupted
+// CharGen2's JSON preset string (ParseJSON -> empty map -> default mode +
+// empty hidden_sizes -> assert crash at startup). Manual integer-only
+// formatting keeps every FN() call locale-proof, display and machine alike.
 static String FN(double v, int nd) {
-	char b[64];
-	snprintf(b, sizeof(b), "%.*f", nd, v);
-	return b;
+	if (nd < 0) nd = 0;
+	if (nd > 9) nd = 9;
+	if (!isfinite(v))
+		return v != v ? "nan" : (v < 0 ? "-inf" : "inf");
+	bool neg = v < 0;
+	double a = neg ? -v : v;
+	if (!(a < 1e15)) {          // out of safe integer range: fall back
+		char b[64];
+		snprintf(b, sizeof(b), "%.*f", nd, v);
+		return b;
+	}
+	long long scale = 1;
+	for (int i = 0; i < nd; i++)
+		scale *= 10;
+	unsigned long long r = (unsigned long long)(a * (double)scale + 0.5);
+	unsigned long long whole = r / (unsigned long long)scale;
+	unsigned long long frac  = r % (unsigned long long)scale;
+	String s;
+	if (neg) s += '-';
+	if (whole == 0) s += '0';
+	else {
+		char tmp[24];
+		int n = 0;
+		while (whole) { tmp[n++] = (char)('0' + (int)(whole % 10)); whole /= 10; }
+		for (int i = n - 1; i >= 0; i--) s += tmp[i];
+	}
+	if (nd > 0) {
+		s += '.';
+		char fb[12];
+		for (int i = 0; i < nd; i++) { fb[i] = (char)('0' + (int)(frac % 10)); frac /= 10; }
+		for (int i = nd - 1; i >= 0; i--) s += fb[i];
+	}
+	return s;
 }
 
 static double DClamp(double v, double lo, double hi) {
