@@ -141,6 +141,7 @@ TokenBoard::TokenBoard() {
 
 	words_list.AddColumn("word");
 	words_list.AddColumn("tokens").SetDisplay(chip_disp);
+	words_list.ColumnWidths("4 5");   // full-word column narrower than the chips column
 
 	split.Horz(vocab_list, words_list);
 	split.SetPos(4200);            // ~42% vocabulary / 58% words initially
@@ -230,6 +231,21 @@ void TokenBoard::SetWords(const Vector<Vector<int>>& words_) {
 	RefreshLayout();
 }
 
+// A token label counts as punctuation when it is a single non-alphanumeric
+// byte-run (ASCII check leaves multibyte specials like £ ¤ ‚ ¸ in the set,
+// which is what we want). Punctuation closes the current word and becomes
+// its own single-token group — it is already its own TOKEN by tokenizer
+// design; the old grouping only glued it onto the preceding word because
+// breaks happened at spaces alone.
+static bool IsPunctLabel(const String& s) {
+	if (s.GetLength() != 1)
+		return false;
+	char c = s[0];
+	if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+		return false;
+	return c >= 33;                  // skip control bytes; printable specials qualify
+}
+
 void GroupWords(const Vector<int>& idx, const Vector<String>& vocab,
                 const String& space_label, Vector<Vector<int>>& out) {
 	out.Clear();
@@ -247,6 +263,12 @@ void GroupWords(const Vector<int>& idx, const Vector<String>& vocab,
 			continue;
 		if (id == space_id) {
 			in_word = false;          // closes the current word; empty groups never appear
+			continue;
+		}
+		if (IsPunctLabel(vocab[id])) {
+			in_word = false;          // a comma is not part of the word before it
+			out.Add();                // its own one-token group — visible, never dropped
+			out.Top().Add(id);
 			continue;
 		}
 		if (!in_word) {
