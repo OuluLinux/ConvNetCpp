@@ -816,9 +816,19 @@ void CharGen2Window::Init() {
 		Panic("CharGen2: corpus produced an empty vocabulary");
 	}
 
-	model_list.SetIndex(1);        // ensure ModelChange sees a real transition later
+	// Startup architecture: dropdown default (LSTM), overridable via
+	// CHARGEN2_MODEL=rnn|lstm|highway for deterministic runs/screenshots
+	// (same spirit as MINITRANSFORMER_DEMO_STEPS/_TAB).
+	int start_idx = 1;
+	const char* menv = getenv("CHARGEN2_MODEL");
+	if (menv) {
+		String ms(menv);
+		if      (ms == "rnn")     start_idx = 0;
+		else if (ms == "highway") start_idx = 2;
+	}
+	model_list.SetIndex(start_idx);   // ensure ModelChange sees a real transition later
 	ui_model = -1;
-	ModelChange();                 // builds the initial session + badge + preview
+	ModelChange();                    // builds the initial session + badge + preview
 
 	status_label.SetText(String("corpus ") + src + ", " + IntStr(lines.GetCount())
 	                     + " examples, " + IntStr(vocab.GetCount() - 1) + " chars — press Train");
@@ -1000,20 +1010,35 @@ void CharGen2Window::FCopyHiddenRows(int r0, int r_end, const Vector<int>& consu
 	snap_hcols = cols;
 }
 
-// Untrained-preview fill: a short greedy free-run over the fresh engine gives
+// Streaming generation dies instantly when the sampled character hits the
+// END sentinel (engine breaks on id 0). Under a skewed/untrained distribution
+// P(id 0) per step is large, so whole samples collapse to ~5 chars — which
+// reads as "the model is dead" and starves the hidden-grid panel of rows.
+// Tolerate early END picks for the first few characters of a stream instead
+// of ending the sample there.
+static const int GEN_END_TOLERANCE = 6;   // max ignored END picks per stream
+
+// Untrained-preview fill: a short free-run over the fresh engine gives
 // every panel honest pre-training content without touching any weights.
+// Uses the LIVE temperature slider (a Reset-weights preview must reflect the
+// knob the user just set) and the same early-END tolerance as streaming.
 void CharGen2Window::FillPreviewSnap() {
 	lock.Enter();
+	double pv_t = gen_temp;
 	ses.PrepareGeneration(nullptr);
 	Vector<String> chips;
 	Vector<double> picks;
 	Vector<double> dist;
 	snap_gen_tail.Clear();
-	for (int k = 0; k < 24; k++) {
+	int end_holds = 0;
+	for (int k = 0; k < 24 + GEN_END_TOLERANCE; k++) {
 		dist.Clear();
-		int id = ses.GenerationStep(1.0, false, &dist);   // greedy: no RNG drawn
-		if (id <= 0)
-			break;
+		int id = ses.GenerationStep(pv_t, true, &dist);
+		if (id <= 0) {
+			if (end_holds++ >= GEN_END_TOLERANCE || snap_gen_tail.GetCount() == 0 && end_holds > GEN_END_TOLERANCE)
+				break;
+			continue;                       // state advanced past the sentinel; keep going
+		}
 		chips.Add(PrettyChar(vocab[id][0]));
 		picks.Add(id < dist.GetCount() ? dist[id] : 0.0);
 		snap_gen_tail.Add(id);
@@ -1208,6 +1233,7 @@ void CharGen2Window::Generation() {
 	lock.Leave();
 
 	TimeStop pace;
+	int end_holds = 0;                          // tolerated early-END picks (see GEN_END_TOLERANCE)
 	while (true) {
 		lock.Enter();
 		bool run_now = generating && gen_done < count && (!gen_paused || gen_step_q > 0);
@@ -1217,9 +1243,17 @@ void CharGen2Window::Generation() {
 			Vector<double> dist;
 			int pick = ses.GenerationStep(temp2, true, &dist);
 			if (pick <= 0) {
-				generating = false;             // END sentinel or the 100-step engine cap
+				// END sentinel or the 100-step engine cap. A lone END in a
+				// still-young stream is usually sampling luck on a skewed
+				// distribution, not a real terminus: ignore it a few times
+				// before declaring the sample over.
+				if (end_holds++ < GEN_END_TOLERANCE)
+					;                           // hold: loop continues, no chip added
+				else
+					generating = false;
 			}
 			else {
+				end_holds = 0;
 				gen_done++;
 				if (gen_paused && gen_step_q > 0)
 					gen_step_q--;
@@ -1341,7 +1375,12 @@ void CharGen2Window::PublishSnap() {
 	VCopy(gchips, gen_chips);
 	VCopy(gprobs, gen_probs);
 	VCopy(gtail, snap_gen_tail);
-	VCopy(probs, snap_gen_probs);   // reused below only when source == 1
+	// The generation distribution REUSES the same local — but only in the
+	// generation view. Copying it unconditionally clobbered the step-prob
+	// stream during training, failing the training branch's count guard and
+	// freezing the prediction panel on stale preview bars.
+	if (source == 1)
+		VCopy(probs, snap_gen_probs);
 	gd = gen_done;
 	gt = gen_count_req;
 	gpaused = gen_paused;
@@ -1711,12 +1750,23 @@ int CharGen2SelfTest() {
 			ses.SetOutputSize(vocab.GetCount());
 			ses.Init();
 			int pc = ses.ParamCount();
-			for (int t = 0; t < 40; t++)
+			// 600 ticks, EVERY tick's perplexity checked finite: a confident
+			// softmax can underflow the target probability to exactly 0 deep
+			// into training (the pre-clamp engine pinned ppl at inf there and
+			// it never recovered — the GUI showed "ppl inf" with fine weights).
+			// The engine now clamps the reported log term; this guard proves
+			// the metric stays honest for the whole run, not just the first 40.
+			int bad = -1;
+			for (int t = 0; t < 600 && bad < 0; t++) {
 				ses.Learn(make_seq((int)Random(lines.GetCount())));
+				if (!isfinite(ses.GetPerplexity()))
+					bad = t;
+			}
 			double p = ses.GetPerplexity();
 			Cout() << String(cfgs[g].gen) << "(clip=" << cfgs[g].clip
-			     << ") params " << pc << ", ppl after 40 ticks " << FN(p, 3) << "\n";
-			if (pc <= 0 || !isfinite(p)) {
+			     << ") params " << pc << ", ppl after 600 ticks " << FN(p, 3)
+			     << (bad >= 0 ? ", FIRST NON-FINITE @" + IntStr(bad) : ", all finite") << "\n";
+			if (pc <= 0 || !isfinite(p) || bad >= 0) {
 				Cout() << "FAIL: " << cfgs[g].gen << " session unhealthy\n";
 				fail = 1;
 			}

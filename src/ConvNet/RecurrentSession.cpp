@@ -484,6 +484,13 @@ void RecurrentSession::Learn(const Vector<int>& input_sequence) {
 		}
 
 		double p = probs.Get(ix_target);
+		// A confident (or saturated) softmax can drive the target probability
+		// to exactly 0 in double precision; -log2(0) then pins ppl/cost at inf
+		// FOREVER even though weights are fine — the reported metric locked,
+		// not the training. Clamp the reported term; gradients below write
+		// probs directly, so learning is untouched either way.
+		if (!(p > 1e-300))
+			p = 1e-300;
 		log2ppl += -log2(p); // accumulate base 2 log prob and do smoothing
 		cost += -log(p);
 
