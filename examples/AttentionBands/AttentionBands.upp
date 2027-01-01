@@ -1,0 +1,18 @@
+description "AttentionBands example\377";
+
+uses
+	CtrlLib;
+
+options
+	"-I.";
+
+file
+	BandNet.cpp,
+	BandNet.h,
+	AttentionBands.cpp,
+	AttentionBands.h,
+	main.cpp;
+
+mainconfig
+	"" = "GUI",
+	"" = "GUI DEBUG";

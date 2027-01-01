@@ -1,0 +1,10 @@
+description "Headless BandNet sliding-window-attention self-test harness";
+
+uses
+    Core;
+
+file
+    main.cpp;
+
+mainconfig
+    "" = "";
