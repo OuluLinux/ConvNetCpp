@@ -168,11 +168,18 @@ struct CharGen2Window : public TopWindow {
 	Button pause_button, step_button;
 	LineEdit prompt_edit;
 	DropList model_list;
+	DropList token_list;              // tokenization mode: syllables | char
+	Button reset_tokens_button;       // rebuild vocab+session (weights reset)
 	Option gen_stream_opt;
+
+	// Tokenization mode: 0 = char-level (legacy), 1 = syllable subwords
+	// (the DEFAULT — the toy trade-off the user chose even though pure
+	// character modelling is the historically canonical char-RNN setup).
+	int tok_mode = 1;
 
 	Splitter side_split;             // [control column | panel grid]
 	Ctrl ctrl_col;
-	Label knob_head, lr_label, temp_label, speed_label, model_label;
+	Label knob_head, lr_label, temp_label, speed_label, model_label, tok_label;
 	SliderCtrl lr_slide, temp_slide, speed_slide;
 	Button reset_button;
 
@@ -225,6 +232,12 @@ struct CharGen2Window : public TopWindow {
 	void SpeedSlide();
 	void ModelChange();
 	void ResetClick();
+	void TokenModeChange();           // droplist: char <-> syllables, then full rebuild
+	void ResetTokensClick();          // same rebuild path, manual trigger
+	void RebuildTokens();             // DrainWorkers + re-vocab + BuildSession + panels
+	Vector<int> TokenizeText(const String& s) const;   // prompt/preview -> ids in the live mode
+	void FillTokBoard();              // (re)feed the TokenViz board from vocab+lines
+	void FillOutputVocab();           // neutral-chip vocabulary listing in the output pane
 
 	// ---- snapshot fields written by the worker under lock ----
 	// Training view: the last trained example and every step's distribution.

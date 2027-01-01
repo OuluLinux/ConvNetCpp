@@ -76,20 +76,18 @@ template<class T> static void VCopy(Vector<T>& dst, const Vector<T>& src) {
 		dst[i] = src[i];
 }
 
-// A space character renders as "_" everywhere a token label appears so word
-// boundaries never look like a missing glyph bug.
-static String PrettyChar(char c) {
-	if (c == ' ')
-		return "_";
-	String s;
-	s += c;
-	return s;
-}
-
-static String PrettyId(const Vector<String>& vocab, int id) {
+// Token label for every panel caption / chip: multi-char syllable labels
+// print whole, spaces render as "_" so word boundaries never look like a
+// missing glyph bug.
+static String PrettyTok(const Vector<String>& vocab, int id) {
 	if (id < 0 || id >= vocab.GetCount())
 		return "?";
-	return PrettyChar(vocab[id][0]);
+	const String& t = vocab[id];
+	if (t.GetLength() == 1 && t[0] == ' ')
+		return "_";
+	if (t.IsEmpty())
+		return "*";
+	return t;
 }
 
 // Parameter-count nameplate formatting: comma-grouped exact count, human
@@ -214,6 +212,179 @@ static void BuildCharVocab(const Vector<String>& lines, Vector<String>& vocab, V
 			t += (char)c;
 			vocab.Add(t);
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Syllable-subword tokenization — a port of MiniNet.cpp's TokenizeToyCorpus
+// rules: alphabetic runs split by a vowel-group heuristic (a single bridging
+// consonant joins the previous syllable, 2+ consonants split down the
+// middle; "rabbit" -> rab+bit), whitespace runs become one " " token,
+// printable specials/digits become single-char tokens, uppercase folds to
+// lowercase, control/non-ASCII bytes are skipped. This is the DEFAULT mode
+// here (user's deliberate toy trade-off) even though pure character modelling
+// is the historically canonical char-RNN setup.
+// ---------------------------------------------------------------------------
+
+static bool IsVowelSyl(int ch) {
+	return ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'y';
+}
+
+static void CGSplitSyllables(const String& w, Vector<String>& out) {
+	int n = w.GetCount();
+	Vector<int> gs, ge;   // start/end index of each vowel group
+	int s = -1;
+	for (int i = 0; i < n; i++) {
+		if (IsVowelSyl(w[i])) {
+			if (s < 0) s = i;
+		} else if (s >= 0) {
+			gs.Add(s); ge.Add(i); s = -1;
+		}
+	}
+	if (s >= 0) { gs.Add(s); ge.Add(n); }
+	if (gs.GetCount() == 0) {          // no vowels/y at all: keep whole word
+		out.Add(w);
+		return;
+	}
+	int prev_end = 0;                  // leading consonants join the first slice
+	for (int g = 1; g < gs.GetCount(); g++) {
+		int pe = ge[g - 1], st = gs[g];
+		int k = st - pe;               // consonants between the two groups
+		int boundary = (k <= 1) ? st : pe + k / 2;
+		out.Add(w.Mid(prev_end, boundary - prev_end));
+		prev_end = boundary;
+	}
+	out.Add(w.Mid(prev_end, n - prev_end));
+}
+
+// Append-find-or-add one token string, recording its id in idx. Expects the
+// caller to have reserved id 0 (the START/END sentinel) already.
+static void AddTok(Vector<String>& vocab, Vector<int>& idx, const String& t) {
+	for (int i = 0; i < vocab.GetCount(); i++)
+		if (vocab[i] == t) {
+			idx.Add(i);
+			return;
+		}
+	idx.Add(vocab.GetCount());
+	vocab.Add(t);
+}
+
+static void TokenizeSyllText(const String& text, Vector<String>& vocab, Vector<int>& idx) {
+	String word;
+	int n = text.GetCount();
+	for (int i = 0; i < n; i++) {
+		int ch = (unsigned char)text[i];
+		if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+			if (ch >= 'A' && ch <= 'Z')
+				ch += 32;
+			word += (char)ch;
+			continue;
+		}
+		if (!word.IsEmpty()) {
+			Vector<String> syls;
+			CGSplitSyllables(word, syls);
+			for (int j = 0; j < syls.GetCount(); j++)
+				AddTok(vocab, idx, syls[j]);
+			word = Null;
+		}
+		if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+			while (i + 1 < n) {        // collapse whitespace runs to one token
+				int c2 = (unsigned char)text[i + 1];
+				if (c2 != ' ' && c2 != '\t' && c2 != '\n' && c2 != '\r')
+					break;
+				i++;
+			}
+			AddTok(vocab, idx, " ");
+		} else if (ch >= 33 && ch <= 126) {
+			String t;
+			t += (char)ch;             // digit / punctuation token
+			AddTok(vocab, idx, t);
+		}
+		// everything else (control chars, non-ASCII bytes): skipped
+	}
+	if (!word.IsEmpty()) {             // trailing word after last delimiter
+		Vector<String> syls;
+		CGSplitSyllables(word, syls);
+		for (int j = 0; j < syls.GetCount(); j++)
+			AddTok(vocab, idx, syls[j]);
+	}
+}
+
+// Lookup-only variant of TokenizeSyllText for prompt/preview priming against
+// a FIXED vocabulary: tokens outside it are skipped (like unknown chars in
+// char mode), never appended — the session's input layer must stay sized.
+static void TokenizeSyllLook(const String& text, const Vector<String>& vocab, Vector<int>& idx) {
+	String word;
+	int n = text.GetCount();
+	for (int i = 0; i < n; i++) {
+		int ch = (unsigned char)text[i];
+		if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+			if (ch >= 'A' && ch <= 'Z')
+				ch += 32;
+			word += (char)ch;
+			continue;
+		}
+		if (!word.IsEmpty()) {
+			Vector<String> syls;
+			CGSplitSyllables(word, syls);
+			for (int j = 0; j < syls.GetCount(); j++)
+				for (int v = 0; v < vocab.GetCount(); v++)
+					if (vocab[v] == syls[j]) {
+						idx.Add(v);
+						break;
+					}
+			word = Null;
+		}
+		if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+			while (i + 1 < n) {
+				int c2 = (unsigned char)text[i + 1];
+				if (c2 != ' ' && c2 != '\t' && c2 != '\n' && c2 != '\r')
+					break;
+				i++;
+			}
+			for (int v = 0; v < vocab.GetCount(); v++)
+				if (vocab[v] == " ") {
+					idx.Add(v);
+					break;
+				}
+		}
+		else if (ch >= 33 && ch <= 126) {
+			String t;
+			t += (char)ch;
+			for (int v = 0; v < vocab.GetCount(); v++)
+				if (vocab[v] == t) {
+					idx.Add(v);
+					break;
+				}
+		}
+	}
+	if (!word.IsEmpty()) {
+		Vector<String> syls;
+		CGSplitSyllables(word, syls);
+		for (int j = 0; j < syls.GetCount(); j++)
+			for (int v = 0; v < vocab.GetCount(); v++)
+				if (vocab[v] == syls[j]) {
+					idx.Add(v);
+					break;
+				}
+	}
+}
+
+static void BuildSyllVocab(const Vector<String>& lines, Vector<String>& vocab) {
+	vocab.Clear();
+	vocab.Add("*");                      // id 0 = START input / END target sentinel
+	for (int li = 0; li < lines.GetCount(); li++) {
+		Vector<int> idx;
+		TokenizeSyllText(lines[li], vocab, idx);
+	}
+}
+
+static void BuildVocabForMode(int mode, const Vector<String>& lines, Vector<String>& vocab, Vector<int>& char_id) {
+	if (mode == 0)
+		BuildCharVocab(lines, vocab, char_id);
+	else {
+		BuildSyllVocab(lines, vocab);
+		char_id.Clear();                 // no byte->id table under syllable mode
 	}
 }
 
@@ -742,6 +913,11 @@ CharGen2Window::CharGen2Window() {
 	ctrl_col.Add(speed_slide.HSizePosZ(6, 6).TopPos(178, 22));
 	reset_button.SetLabel("Reset weights");
 	ctrl_col.Add(reset_button.HSizePosZ(6, 6).TopPos(208, 26));
+	tok_label.SetLabel("tokens:");
+	ctrl_col.Add(tok_label.LeftPos(6).TopPos(244));
+	ctrl_col.Add(token_list.HSizePosZ(6, 6).TopPos(260, 24));
+	reset_tokens_button.SetLabel("Reset tokens");
+	ctrl_col.Add(reset_tokens_button.HSizePosZ(6, 6).TopPos(292, 26));
 
 	// Era order (paper years in the labels): tanh-RNN -> LSTM -> GRU -> Highway(RHN) -> ReLU char-RNN.
 	model_list.Add("RNN·tanh (1986)").Add("LSTM (1997)").Add("GRU (2014)").Add("Highway (2016)").Add("RNN·relu");
@@ -758,6 +934,28 @@ CharGen2Window::CharGen2Window() {
 	speed_slide.Tip("Streaming generation speed in characters per second. Low = watch the hidden grid and prediction bars morph character by character; high = near-instant flood. Read live.");
 	reset_button << THISBACK(ResetClick);
 	reset_button.Tip("Stop everything, re-initialize all weights and RMSProp moments from scratch, clear the perplexity history. Architecture and hyperparameters survive — they are experiment setup, not damage.");
+
+	// Tokenization mode droplist + reset-tokens button. Syllables is the
+	// DEFAULT (user's toy trade-off) even though character-level modelling
+	// is the historically canonical char-RNN setup; switching either one
+	// rebuilds the vocabulary AND resets the weights (the embedding/output
+	// matrices are shaped by vocab size, so the session cannot survive).
+	token_list.Add("syllables").Add("char");
+	token_list.SetIndex(0);                 // syllables default (index 0)
+	{
+		const char* tenv = getenv("CHARGEN2_TOKENS");
+		if (tenv) {
+			String ts(tenv);
+			if      (ts == "char") token_list.SetIndex(1);
+			else if (ts == "syllables") token_list.SetIndex(0);
+		}
+	}
+	tok_mode = token_list.GetIndex() == 0 ? 1 : 0;
+	token_list <<= THISBACK(TokenModeChange);
+	token_list.Tip("Input tokenization of the corpus. syllables (default): vowel-group heuristic splits words into subwords (\"rabbit\" -> rab+bit), whitespace runs become one \"_\" token — readable generated text and a small vocabulary, a deliberate toy trade-off that predates modern subword schemes. char: every distinct printable character its own id — the historically canonical char-RNN setup (Karpathy 2015 lineage), bigger vocabulary, slower learning but noisier, more natural-looking output. Switching or Reset tokens rebuilds the vocabulary and RESETS the weights — the engine's input/embedding layers are sized by vocab.");
+	reset_tokens_button << THISBACK(ResetTokensClick);
+	reset_tokens_button.Tip("Rebuild the vocabulary under the selected token mode and reset all weights (same path as switching modes — the model cannot keep old weights against a new vocabulary). Hyperparameters and architecture survive.");
+
 	LrSlide();
 	TempSlide();
 	SpeedSlide();
@@ -802,7 +1000,7 @@ CharGen2Window::CharGen2Window() {
 	pause_button.SetLabel("Pause");
 	step_button.SetLabel("Step");
 	prompt_edit.Set(String("alice"));
-	prompt_edit.Tip("Seed text for Generate: its characters prime the model's hidden state before sampling starts (unknown characters are skipped). Empty = start from the BEGIN sentinel.");
+	prompt_edit.Tip("Seed text for Generate: it is tokenized with the selected token mode and primes the model's hidden state before sampling starts (tokens the corpus never showed are skipped). Empty = start from the BEGIN sentinel.");
 	stop_button.Enable(false);
 	pause_button.Enable(false);
 	pause_button.Tip("Pause/resume the streaming sample without losing it: the worker holds between characters, every panel stays live, Resume continues at the slider rate.");
@@ -829,32 +1027,36 @@ CharGen2Window::~CharGen2Window() {
 	DrainWorkers();
 }
 
+void CharGen2Window::FillTokBoard() {
+	String src = GetCharGen2CorpusSource();
+	// Shared tokenization tab: this demo's own vocab + the corpus as one id
+	// sequence under the LIVE token mode (counts derived there); words group
+	// at the space token.
+	tok_board.title = tok_mode == 1
+		? "input tokenization — syllable-subword vocabulary of the corpus"
+		: "input tokenization — character-level vocabulary of the corpus";
+	Vector<int> idx;
+	for (int li = 0; li < lines.GetCount(); li++) {
+		Vector<int> li_idx = TokenizeText(lines[li]);
+		for (int j = 0; j < li_idx.GetCount(); j++)
+			idx.Add(li_idx[j]);
+	}
+	tok_board.SetTokens(src, vocab, idx);
+	Vector<Vector<int>> words;
+	GroupWords(idx, vocab, " ", words);
+	tok_board.SetWords(words);
+}
+
 void CharGen2Window::Init() {
 	String corpus = GetCharGen2Corpus();
 	String src = GetCharGen2CorpusSource();
 	SplitLines(corpus, lines);
-	BuildCharVocab(lines, vocab, char_id);
+	BuildVocabForMode(tok_mode, lines, vocab, char_id);
 	if (lines.IsEmpty() || vocab.GetCount() < 3) {
 		Panic("CharGen2: corpus produced an empty vocabulary");
 	}
 
-	// Shared tokenization tab: this demo's own vocab + every corpus char as
-	// its id sequence (counts derived there); words group at space chars.
-	{
-		Vector<int> idx;
-		for (int li = 0; li < lines.GetCount(); li++) {
-			const String& s = lines[li];
-			for (int k = 0; k < s.GetCount(); k++) {
-				int id = char_id[(unsigned char)s[k]];
-				if (id >= 0)
-					idx.Add(id);
-			}
-		}
-		tok_board.SetTokens(src, vocab, idx);
-		Vector<Vector<int>> words;
-		GroupWords(idx, vocab, " ", words);
-		tok_board.SetWords(words);
-	}
+	FillTokBoard();
 
 	// Startup architecture: dropdown default (LSTM), overridable via
 	// CHARGEN2_MODEL=tanh_rnn|lstm|gru|highway|rnn for deterministic
@@ -875,20 +1077,9 @@ void CharGen2Window::Init() {
 	ModelChange();                    // builds the initial session + badge + preview
 
 	status_label.SetText(String("corpus ") + src + ", " + IntStr(lines.GetCount())
-	                     + " examples, " + IntStr(vocab.GetCount() - 1) + " chars — press Train");
+	                     + " examples, " + IntStr(vocab.GetCount() - 1) + (tok_mode == 1 ? " tokens" : " chars") + " — press Train");
 
-	// Output pane: dataset notes + the discovered vocabulary as neutral chips.
-	Vector<String> onotes;
-	onotes.Add(String("output — training corpus (") + src + "), found " + IntStr(vocab.GetCount() - 1) + " characters:");
-	onotes.Add("Era demo #2 (docs/era-demos-roadmap.md): recurrent character models — pick the architecture by era: tanh-RNN (1986), LSTM (1997), GRU (2014), Recurrent Highway (2016), Karpathy-style ReLU char-RNN (2015).");
-	onotes.Add("Press Train to start; panels follow the most recent trained example. Generate samples text into this pane (tint = pick probability, '_' = space).");
-	Vector<String> otoks;
-	Vector<double> otp;
-	for (int i = 1; i < vocab.GetCount(); i++) {
-		otoks.Add(PrettyChar(vocab[i][0]));
-		otp.Add(-1.0);
-	}
-	output_pane.Set(onotes, otoks, otp);
+	FillOutputVocab();                   // dataset notes + neutral-chip vocab listing
 
 	loss_hist.Clear();
 	loss_pub = 0;
@@ -1012,8 +1203,12 @@ String CharGen2Window::CorpusNext(const Vector<int>& tail) const {
 	}
 	String ctx;
 	int take = min(24, tail.GetCount());
-	for (int i = tail.GetCount() - take; i < tail.GetCount(); i++)
-		ctx += vocab[tail[i]][0];
+	for (int i = tail.GetCount() - take; i < tail.GetCount(); i++) {
+		String t = PrettyTok(vocab, tail[i]);
+		if (t == "_")          // the space token: restore the literal separator
+			t = " ";
+		ctx += t;
+	}
 	int pos = flat.ReverseFind(ctx);
 	if (pos < 0)
 		return "";
@@ -1058,7 +1253,7 @@ void CharGen2Window::FCopyHiddenRows(int r0, int r_end, const Vector<int>& consu
 			acc += snap_layer_cols[d];
 		}
 		snap_row_lab[t - r0] = t == 0 || t >= consumed.GetCount()
-		                      ? "*" : PrettyId(vocab, consumed[t]);
+		                      ? "*" : PrettyTok(vocab, consumed[t]);
 	}
 	snap_hrows = rows;
 	snap_hcols = cols;
@@ -1093,7 +1288,7 @@ void CharGen2Window::FillPreviewSnap() {
 				break;
 			continue;                       // state advanced past the sentinel; keep going
 		}
-		chips.Add(PrettyChar(vocab[id][0]));
+		chips.Add(PrettyTok(vocab, id));
 		picks.Add(id < dist.GetCount() ? dist[id] : 0.0);
 		snap_gen_tail.Add(id);
 	}
@@ -1130,6 +1325,77 @@ void CharGen2Window::ModelChange() {
 	ReloadBadge();
 	loss_hist.Clear();
 	loss_pub = 0;
+	FillPreviewSnap();
+	PostCallback(THISBACK(RefreshStatus));
+}
+
+// Prompt/preview text -> token ids under the LIVE tokenization mode. Char
+// mode uses the byte table; syllable mode splits and looks up (tokens the
+// corpus never showed are skipped). Neither path ever grows the vocabulary —
+// the engine's input layer is fixed until the next rebuild.
+Vector<int> CharGen2Window::TokenizeText(const String& s) const {
+	Vector<int> out;
+	if (tok_mode == 0) {
+		for (int k = 0; k < s.GetCount(); k++) {
+			int id = char_id[(unsigned char)s[k]];
+			if (id >= 0)
+				out.Add(id);
+		}
+	}
+	else {
+		TokenizeSyllLook(s, vocab, out);
+	}
+	return out;
+}
+
+void CharGen2Window::FillOutputVocab() {
+	String src = GetCharGen2CorpusSource();
+	bool syl = tok_mode == 1;
+	Vector<String> onotes;
+	onotes.Add(String("output — training corpus (") + src + "), found " + IntStr(vocab.GetCount() - 1)
+	           + (syl ? " syllable tokens (" : " characters (") + (syl ? "token mode: syllables)" : "token mode: char)") + ":");
+	onotes.Add("Era demo #2 (docs/era-demos-roadmap.md): recurrent character models — pick the architecture by era: tanh-RNN (1986), LSTM (1997), GRU (2014), Recurrent Highway (2016), Karpathy-style ReLU char-RNN (2015).");
+	onotes.Add("Press Train to start; panels follow the most recent trained example. Generate samples text into this pane (tint = pick probability, '_' = space).");
+	Vector<String> otoks;
+	Vector<double> otp;
+	for (int i = 1; i < vocab.GetCount(); i++) {
+		otoks.Add(PrettyTok(vocab, i));
+		otp.Add(-1.0);
+	}
+	output_pane.Set(onotes, otoks, otp);
+}
+
+void CharGen2Window::TokenModeChange() {
+	int m = token_list.GetIndex() == 0 ? 1 : 0;
+	if (m == tok_mode)
+		return;
+	tok_mode = m;
+	RebuildTokens();
+}
+
+void CharGen2Window::ResetTokensClick() {
+	RebuildTokens();
+}
+
+// The only safe way to swap tokenizations: the embedding and decoder/output
+// layers are sized by vocab count, so weights CANNOT carry across modes.
+// Drain both workers first (they read vocab for chips/labels), rebuild
+// everything downstream of the vocabulary, reset the session like Reset
+// weights does. Hyperparameters and architecture survive.
+void CharGen2Window::RebuildTokens() {
+	DrainWorkers();
+	BuildVocabForMode(tok_mode, lines, vocab, char_id);
+	FillTokBoard();
+	FillOutputVocab();
+	loss_hist.Clear();
+	loss_pub = 0;
+	gen_seed.Clear();
+	gen_chips.Clear();
+	gen_probs.Clear();
+	snap_gen_tail.Clear();
+	snap_corpus_next = "";
+	BuildSession();                    // fresh weights against the new shapes
+	ReloadBadge();
 	FillPreviewSnap();
 	PostCallback(THISBACK(RefreshStatus));
 }
@@ -1194,13 +1460,21 @@ void CharGen2Window::Training() {
 		if (go && !lines.IsEmpty()) {
 			int sentix = (int)Random(lines.GetCount());
 			const String& sent = lines[sentix];
-			int n = min(sent.GetLength(), 98);       // engine hard cap: n < graph count
+			Vector<int> toks;
+			if (tok_mode == 0) {
+				for (int i = 0; i < sent.GetCount(); i++) {
+					int id = char_id[(unsigned char)sent[i]];
+					toks.Add(id >= 0 ? id : 0);      // unknown byte -> sentinel (defensive)
+				}
+			}
+			else {
+				TokenizeSyllLook(sent, vocab, toks);
+			}
+			int n = min(toks.GetCount(), 98);        // engine hard cap: n < graph count
 			ASSERT(n >= 1);
 			Vector<int> seq(n);
-			for (int i = 0; i < n; i++) {
-				int id = char_id[(unsigned char)sent[i]];
-				seq[i] = id >= 0 ? id : 0;           // unknown byte -> sentinel (defensive)
-			}
+			for (int i = 0; i < n; i++)
+				seq[i] = toks[i];
 			hook_step_probs.Clear();
 			ses.Learn(seq);
 			snap_ticks++;
@@ -1311,7 +1585,7 @@ void CharGen2Window::Generation() {
 				gen_done++;
 				if (gen_paused && gen_step_q > 0)
 					gen_step_q--;
-				gen_chips.Add(PrettyChar(vocab[pick][0]));
+				gen_chips.Add(PrettyTok(vocab, pick));
 				gen_probs.Add(pick < dist.GetCount() ? dist[pick] : 0.0);
 
 				// Panels straight from the fresh cache state.
@@ -1374,7 +1648,7 @@ void CharGen2Window::BatchGeneration() {
 	gen_chips.Clear();
 	gen_probs.Clear();
 	for (int i = 0; i < out.GetCount(); i++)
-		gen_chips.Add(PrettyChar(vocab[out[i]][0]));
+		gen_chips.Add(PrettyTok(vocab, out[i]));
 	gen_done = out.GetCount();
 	VCopy(snap_gen_tail, out);
 	int L = out.GetCount();
@@ -1463,12 +1737,12 @@ void CharGen2Window::PublishSnap() {
 			for (int i = 0; i < keep; i++) {
 				if (i >= 6 && probs[ord[i]] < 0.01)
 					break;
-				names.Add(PrettyId(vocab, ord[i]));
+				names.Add(PrettyTok(vocab, ord[i]));
 				vals.Add(probs[ord[i]]);
 				if (!gtail.IsEmpty() && ord[i] == gtail[gtail.GetCount() - 1])
 					hi = i;
 			}
-			String cap = "context ends \"" + (gtail.IsEmpty() ? "*" : PrettyId(vocab, gtail[gtail.GetCount() - 1]))
+			String cap = "context ends \"" + (gtail.IsEmpty() ? "*" : PrettyTok(vocab, gtail[gtail.GetCount() - 1]))
 			         + "\"  |  model predicts \"" + (keep ? names[0] : "?") + "\""
 			         + (corpus_next.IsEmpty() ? "" : "  |  corpus continues \"" + corpus_next.Mid(0, 24) + "\"");
 			next_dist.Set(names, vals, hi, cap, keep ? vals[0] : 1.0);
@@ -1506,7 +1780,7 @@ void CharGen2Window::PublishSnap() {
 			for (int i = 0; i < keep; i++) {
 				if (i >= 6 && vals[ord[i]] < 0.01)
 					break;
-				names.Add(PrettyId(vocab, ord[i]));
+				names.Add(PrettyTok(vocab, ord[i]));
 				bvals.Add(vals[ord[i]]);
 				if (ord[i] == targets[show]) {
 					hi = i;
@@ -1514,14 +1788,14 @@ void CharGen2Window::PublishSnap() {
 				}
 			}
 			if (!tgt_shown && targets[show] > 0) {
-				names.Add(PrettyId(vocab, targets[show]));
+				names.Add(PrettyTok(vocab, targets[show]));
 				bvals.Add(vals[targets[show]]);
 				hi = names.GetCount() - 1;
 			}
 			int prev = show > 0 ? tokseq[show] : -1;   // tokseq[0] = START
-			String cap = "after \"" + (prev >= 0 ? PrettyId(vocab, prev) : "*") + "\""
+			String cap = "after \"" + (prev >= 0 ? PrettyTok(vocab, prev) : "*") + "\""
 			         + "  |  model predicts \"" + (keep ? names[0] : "?") + "\""
-			         + "  |  truth \"" + PrettyId(vocab, targets[show]) + "\"";
+			         + "  |  truth \"" + PrettyTok(vocab, targets[show]) + "\"";
 			next_dist.Set(names, bvals, hi, cap, keep ? bvals[0] : 1.0);
 		}
 	}
@@ -1585,14 +1859,10 @@ void CharGen2Window::GenerateClick() {
 	if (running || generating || gen_busy)
 		return;
 	bool instant = !gen_stream_opt.GetData();
-	// Map the prompt to seed ids on the UI thread (widgets are UI-only).
+	// Map the prompt to seed ids on the UI thread (widgets are UI-only),
+	// under the live tokenization mode.
 	String pr = prompt_edit.Get();
-	gen_seed.Clear();
-	for (int i = 0; i < pr.GetCount(); i++) {
-		int id = char_id[(unsigned char)pr[i]];
-		if (id > 0)
-			gen_seed.Add(id);
-	}
+	gen_seed = TokenizeText(pr);
 	lock.Enter();
 	gen_count_req = instant ? 200 : 200;
 	gen_done = 0;
@@ -1631,12 +1901,7 @@ void CharGen2Window::StepClick() {
 			return;
 		}
 		String pr = prompt_edit.Get();
-		gen_seed.Clear();
-		for (int i = 0; i < pr.GetCount(); i++) {
-			int id = char_id[(unsigned char)pr[i]];
-			if (id > 0)
-				gen_seed.Add(id);
-		}
+		gen_seed = TokenizeText(pr);
 		gen_count_req = 200;
 		gen_done = 0;
 		gen_paused = true;
@@ -1836,6 +2101,67 @@ int CharGen2SelfTest() {
 				Cout() << "FAIL: " << cfgs[g].gen << " session unhealthy\n";
 				fail = 1;
 			}
+		}
+	}
+
+	// (4) Syllable-token-mode smoke: the ported vowel-group tokenizer yields
+	// a compact vocabulary under the reserved-sentinel convention, and an
+	// LSTM trained on it collapses like the char-level path does.
+	{
+		Vector<String> svocab;
+		BuildSyllVocab(lines, svocab);
+		Cout() << "syllable vocab " << (svocab.GetCount() - 1) << " tokens\n";
+		bool has_space = false;
+		for (int i = 1; i < svocab.GetCount(); i++)
+			if (svocab[i] == " ")
+				has_space = true;
+		bool vok = svocab.GetCount() >= 5 && svocab[0] == "*" && has_space;
+		if (!vok) {
+			Cout() << "FAIL: syllable vocabulary malformed (count=" << svocab.GetCount()
+			     << ", first=" << svocab[0] << ", space token present=" << (has_space ? "y" : "n") << ")\n";
+			fail = 1;
+		}
+		auto syl_seq = [&](int sentix) {
+			const String& s = lines[sentix];
+			Vector<int> toks;
+			TokenizeSyllLook(s, svocab, toks);
+			int n = min(toks.GetCount(), 98);
+			ASSERT(n >= 1);
+			Vector<int> seq(n);
+			for (int i = 0; i < n; i++)
+				seq[i] = toks[i];
+			return seq;
+		};
+		SeedRandom(20270102);
+		RecurrentSession ses;
+		String js_str = "{\n\t\"generator\":\"lstm\",\n\t\"hidden_sizes\":[20,20],"
+		                "\n\t\"letter_size\":5,\n\t\"use_tokenization\":false,"
+		                "\n\t\"regc\":0.000001,\n\t\"learning_rate\":0.01,\n\t\"clipval\":5.0\n}";
+		ValueMap js = ParseJSON(js_str);
+		ses.Load(js);
+		ses.SetInputSize(svocab.GetCount());
+		ses.SetOutputSize(svocab.GetCount());
+		ses.Init();
+		double first_sum = 0.0, last_sum = 0.0;
+		int fc = 0, lc = 0, bad = -1;
+		const int STICKS = 600;
+		for (int t = 0; t < STICKS; t++) {
+			ses.Learn(syl_seq((int)Random(lines.GetCount())));
+			double p = ses.GetPerplexity();
+			if (!isfinite(p)) {
+				bad = t;
+				continue;
+			}
+			if (t < 100) { first_sum += p; fc++; }
+			if (t >= STICKS - 100) { last_sum += p; lc++; }
+		}
+		double fm = fc ? first_sum / fc : 1e9;
+		double lm = lc ? last_sum / lc : 1e9;
+		Cout() << "syllable-LSTM params " << ses.ParamCount() << ", ppl first100=" << FN(fm, 3)
+		     << " last100=" << FN(lm, 3) << (bad >= 0 ? ", FIRST NON-FINITE @" + IntStr(bad) : ", all finite") << "\n";
+		if (!(lm < fm * 0.5) || bad >= 0) {
+			Cout() << "FAIL: syllable-mode LSTM unhealthy or not converging\n";
+			fail = 1;
 		}
 	}
 
