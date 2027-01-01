@@ -423,7 +423,7 @@ void TokenPane::Set(const Vector<String>& notes_, const Vector<String>& toks_, c
 	Refresh();
 }
 
-void TokenPane::MouseWheel(int zdelta, int cx, int cy, dword flags) {
+void TokenPane::MouseWheel(Point p, int zdelta, dword keyflags) {
 	scroll_y = max(0, scroll_y - zdelta * 48);
 	Refresh();
 }

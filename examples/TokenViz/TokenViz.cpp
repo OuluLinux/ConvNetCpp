@@ -76,16 +76,65 @@ void GroupWords(const Vector<int>& idx, const Vector<String>& vocab,
 	}
 }
 
-void TokenBoard::MouseWheel(int zdelta, int cx, int cy, dword flags) {
-	scroll_y -= zdelta * 40;
+// Real-Ctrl-signature wheel handler (see header note). One row = one token:
+// the step is whole rows of the Paint-recorded pitch (X11 zdelta arrives as
+// ±120 per notch — raw-value-as-pixels would teleport the view in one flick).
+void TokenBoard::MouseWheel(Point p, int zdelta, dword keyflags) {
+	if (!Scrollable())
+		return;
+	int notch = (zdelta > 0) ? 1 : (zdelta < 0) ? -1 : 0;
+	int step = max(lay_row, 1);        // one token row (pixels) per notch
+	scroll_y -= notch * step;
+	int range = lay_total - lay_view;
 	if (scroll_y < 0)
 		scroll_y = 0;
+	if (scroll_y > range)
+		scroll_y = range;
 	Refresh();
+}
+
+// Visible-scrollbar interaction: press anywhere in the right gutter jumps the
+// view there (click position treated as the wanted viewport centre); the drag
+// keeps following until release. No capture API needed — this Ctrl delivers
+// LeftDrag to the control that took the LeftDown.
+// Note: this toolchain's Point<int> exposes .x/.y (no .cx/.cy aliases).
+void TokenBoard::LeftDown(Point p, dword keyflags) {
+	if (!Scrollable() || p.x < GetSize().cx - SB_W)
+		return;
+	sb_drag = true;
+	ScrollTo((double)p.y / (double)lay_view);
+}
+
+void TokenBoard::LeftDrag(Point p, dword keyflags) {
+	if (sb_drag)
+		ScrollTo((double)p.y / (double)lay_view);
+}
+
+void TokenBoard::LeftUp(Point p, dword keyflags) {
+	sb_drag = false;
+}
+
+void TokenBoard::ScrollTo(double frac) {
+	if (!Scrollable()) {
+		scroll_y = 0;
+		return;
+	}
+	int range = lay_total - lay_view;
+	int sy = (int)(frac * (double)range);
+	if (sy < 0)
+		sy = 0;
+	if (sy > range)
+		sy = range;
+	if (sy != scroll_y) {
+		scroll_y = sy;
+		Refresh();
+	}
 }
 
 void TokenBoard::Paint(Draw& d) {
 	Size sz = GetSize();
 	int W = sz.cx, H = sz.cy;
+	int Wc = W - SB_W;   // content width; the right gutter hosts the scrollbar
 	Font head_f = SansSerif(13);
 	Font note_f = SansSerif(12);
 	Font chip_f = SansSerifZ(11);
@@ -138,7 +187,7 @@ void TokenBoard::Paint(Draw& d) {
 	for (int k = 0; k < ev_id.GetCount(); k++) {
 		int tw = tokw(ev_id[k]);
 		int need = tw + (lw_s.IsEmpty() ? 0 : (ev_ws[k] ? word_gap : sep_w));
-		if (!lw_s.IsEmpty() && xw + need > W - 2 * m) {
+		if (!lw_s.IsEmpty() && xw + need > Wc - 2 * m) {
 			lw_s.Add(k);
 			lw_e.Add(k);
 			xw = tw;
@@ -157,6 +206,9 @@ void TokenBoard::Paint(Draw& d) {
 	}
 	int word_lines = lw_s.GetCount();
 	int total_h    = words_top + word_lines * row_pitch + m;
+	lay_total = total_h;   // content extent
+	lay_view  = H;         // page size = visible-area height
+	lay_row   = row_pitch; // one token row in pixels (wheel stepping unit)
 	if (scroll_y > total_h - H)
 		scroll_y = max(0, total_h - H);
 
@@ -169,21 +221,29 @@ void TokenBoard::Paint(Draw& d) {
 			cmax = counts[i];
 	}
 
-	int y = m;
-	d.DrawText(m, y, title.IsEmpty() ? "input tokens" : title, head_f, ink);
+	// Headers scroll with their content and cull off-screen (they used to stay
+	// pinned while rows slid underneath them — the collision read as garbled
+	// overlapping text at the top of a scrolled view).
+	int y = m - scroll_y;
+	auto vis = [&](int yy, int hh) { return yy > -hh && yy < H; };
+	if (vis(y, title_h))
+		d.DrawText(m, y, title.IsEmpty() ? "input tokens" : title, head_f, ink);
 	y += title_h;
 	if (!source_line.IsEmpty()) {
-		d.DrawText(m, y, source_line, note_f, dim);
+		if (vis(y, src_h))
+			d.DrawText(m, y, source_line, note_f, dim);
 		y += src_h;
 	}
 
 	// Vocabulary section: id | chip | count + proportional bar.
-	d.DrawText(m, vocab_hdr, String("vocabulary — ") + IntStr(vocab.GetCount())
-	         + " distinct tokens, " + IntStr(total_occ) + " occurrences", note_f, ink);
+	int vy = vocab_hdr - scroll_y;
+	if (vis(vy, sec_h))
+		d.DrawText(m, vy, String("vocabulary — ") + IntStr(vocab.GetCount())
+		          + " distinct tokens, " + IntStr(total_occ) + " occurrences", note_f, ink);
 	int id_w = 34;
 	int cnt_x = m + id_w + 100;
 	int bar_x = cnt_x + 44;
-	int bar_max_w = max(10, W - m - bar_x);
+	int bar_max_w = max(10, Wc - m - bar_x);
 	for (int i = 0; i < vocab_rows; i++) {
 		int ry = vocab_top + i * row_pitch - scroll_y;
 		if (ry > H || ry + ch_h < 0)
@@ -202,8 +262,10 @@ void TokenBoard::Paint(Draw& d) {
 	}
 
 	// Words section: chip runs with wider boundaries between words.
-	d.DrawText(m, after_vocab, String("words — ") + IntStr(words.GetCount())
-	         + " groups split at space tokens", note_f, ink);
+	int wy = after_vocab - scroll_y;
+	if (vis(wy, sec_h))
+		d.DrawText(m, wy, String("words — ") + IntStr(words.GetCount())
+		          + " groups split at space tokens", note_f, ink);
 	for (int r = 0; r < word_lines; r++) {
 		int ry = words_top + r * row_pitch - scroll_y;
 		if (ry > H || ry + ch_h < 0)
@@ -222,5 +284,19 @@ void TokenBoard::Paint(Draw& d) {
 			d.DrawText(x + 5, ry + 2, disp(ev_id[k]), chip_f, ink);
 			x += tw + gap;
 		}
+	}
+
+	// Visible vertical scrollbar in the reserved right gutter — wheel alone
+	// gave no affordance ("cannot scroll" was the report), so the thumb is
+	// drawn and draggable (LeftDown/LeftDrag above).
+	if (Scrollable()) {
+		d.DrawRect(W - SB_W, 0, SB_W, H, Color(243, 244, 248));
+		int th = (int)((double)H * (double)H / (double)total_h);
+		if (th < 24) th = 24;
+		if (th > H) th = H;
+		int range = total_h - H;
+		int ty = range > 0 ? scroll_y * (H - th) / range : 0;
+		d.DrawRect(W - SB_W + 2, ty + 1, SB_W - 5, th - 2,
+		           sb_drag ? Color(110, 125, 165) : Color(158, 164, 182));
 	}
 }

@@ -35,9 +35,27 @@ public:
 	void SetWords(const Vector<Vector<int>>& words_);
 
 	virtual void Paint(Draw& w);
-	virtual void MouseWheel(int zdelta, int cx, int cy, dword flags);
+	// NOTE: the real Ctrl virtual in this toolchain takes (Point, zdelta,
+	// keyflags) — an (int,int,int,dword) override matches NOTHING and silently
+	// never fires (that dead-signature bug froze every pane's wheel until
+	// found here). LeftDown/LeftDrag/LeftUp drive the visible scrollbar.
+	virtual void MouseWheel(Point p, int zdelta, dword keyflags);
+	virtual void LeftDown(Point p, dword keyflags);
+	virtual void LeftDrag(Point p, dword keyflags);
+	virtual void LeftUp(Point p, dword keyflags);
 
 private:
+	void ScrollTo(double frac);        // fraction-of-content -> scroll_y clamp
+	bool Scrollable() const { return lay_total > lay_view && lay_view > 0; }
+
+	mutable int lay_total = 0;         // Paint-recorded content height
+	mutable int lay_view = 0;          // viewport height
+	mutable int lay_row = 0;           // Paint-recorded pitch of one token row
+	                                   // (1 row = 1 token); the wheel steps in
+	                                   // whole rows, never raw pixels
+	bool sb_drag = false;
+	enum { SB_W = 14 };                // right-edge scrollbar gutter
+
 	int scroll_y = 0;
 	Vector<String> vocab;
 	Vector<int> counts;         // per vocab id, from idx

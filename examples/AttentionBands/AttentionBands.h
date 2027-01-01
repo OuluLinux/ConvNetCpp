@@ -103,7 +103,7 @@ public:
 
 	void Set(const Vector<String>& notes_, const Vector<String>& toks_, const Vector<double>& tp_);
 	virtual void Paint(Draw& w);
-	virtual void MouseWheel(int zdelta, int cx, int cy, dword flags);
+	virtual void MouseWheel(Point p, int zdelta, dword keyflags);
 
 private:
 	int scroll_y = 0;
