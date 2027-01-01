@@ -108,6 +108,26 @@ private:
 	int scroll_y = 0;
 };
 
+// Nameplate for the model-size culture: the network's trainable-parameter
+// count rendered big in the spirit of "7B"/"27B" naming, with the exact count
+// in the caption line and ratio lines against well-known reference models.
+class ParamBadge : public Ctrl {
+	typedef ParamBadge CLASSNAME;
+public:
+	String head;                  // small caption line (exact count lives here)
+	String big;                   // human-scaled big number, e.g. "5.5K"
+	Vector<String> ratios;        // one comparison line each
+
+	void Set(const String& head_, const String& big_, const Vector<String>& r_) {
+		head = head_;
+		big = big_;
+		ratios.Clear();
+		for (int i = 0; i < r_.GetCount(); i++)
+			ratios.Add(r_[i]);
+	}
+	virtual void Paint(Draw& w);
+};
+
 // ---------------------------------------------------------------------------
 // Main window
 // ---------------------------------------------------------------------------
@@ -118,6 +138,7 @@ struct AttentionBandsWindow : public TopWindow {
 	BandNet net;
 	TokenPane output_pane;                // token-stream output (tinted chips)
 	Label status_label;
+	ParamBadge param_badge;               // big model-size nameplate + reference ratios
 	Button train_button, stop_button, generate_button;
 	Button pause_button, step_button;     // streaming-generation transport
 	LineEdit prompt_edit;
@@ -135,6 +156,7 @@ struct AttentionBandsWindow : public TopWindow {
 	Label knob_head, lr_label, band_label, speed_label;
 	SliderCtrl lr_slide, band_slide, speed_slide;
 	Button reset_button;
+	Option gen_stream_opt;               // ON = animated streaming sample, OFF = classic generate-all
 	void LrSlide();
 	void BandSlide();
 	void SpeedSlide();
@@ -152,6 +174,7 @@ struct AttentionBandsWindow : public TopWindow {
 	enum { CTRL_W = 1060, CTRL_H = 760 };
 
 	AttentionBandsWindow();
+	~AttentionBandsWindow();           // drains the worker threads before members die
 	void Init();
 	void TrainClick();
 	void StopClick();
@@ -159,6 +182,7 @@ struct AttentionBandsWindow : public TopWindow {
 	void PauseClick();                      // pause/resume toggle mid-stream
 	void StepClick();                       // advance exactly one token (pauses)
 	void Generation();                      // streaming sampler worker
+	void BatchGeneration();                 // classic generate-all worker (toggle OFF)
 	void Training();
 	void InspectPass();                       // must hold lock
 	void PublishSnap();                       // UI-thread refresh
@@ -188,10 +212,12 @@ struct AttentionBandsWindow : public TopWindow {
 	// requested total. The speed slider writes gen_speed live so dragging it
 	// mid-stream takes effect on the very next token.
 	bool generating = false;
+	bool gen_busy = false;                    // worker truly alive (only it clears this)
 	bool gen_paused = false;                  // transport pause (Resume clears)
 	int gen_step_q = 0;                       // queued manual step-next tokens
 	bool gen_mode = false;                    // which worker owns the GUI enable state
 	int gen_speed = 8;                        // tokens/s
+	int demo_step_limit = 0;                  // 0 = free-run training (env/CLI driven)
 	String gen_prompt_req;
 	int gen_count_req = 400;
 	Vector<String> gen_chips;                 // sampled-token labels only

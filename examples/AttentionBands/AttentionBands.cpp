@@ -51,6 +51,51 @@ static String PrettyTok(const String& tok) {
 	return "_";
 }
 
+// Parameter-count nameplate formatting: comma-grouped exact count, the
+// "7B"-culture human scale, and adaptive percent strings for tiny ratios.
+static String CommaInt(int n) {
+	String rev;
+	long long v = n;
+	if (v == 0)
+		rev = "0";
+	while (v > 0) {
+		rev += (char)('0' + (int)(v % 10));
+		v /= 10;
+	}
+	String out;
+	for (int i = rev.GetLength(), c = 0; i-- > 0; ) {
+		out += rev[i];
+		if (i > 0 && (++c % 3) == 0)
+			out += ',';
+	}
+	return out;
+}
+
+static String HumanScale(int n) {
+	if (n >= 1000000000) return FN((double)n / 1e9, 1) + "B";
+	if (n >= 1000000)    return FN((double)n / 1e6, 1) + "M";
+	if (n >= 1000)       return FN((double)n / 1e3, 1) + "K";
+	return IntStr(n);
+}
+
+static String PctStr(double p) {
+	if (p >= 0.01) return FN(p, 3) + "%";
+	if (p >= 1e-4) return FN(p, 5) + "%";
+	return FN(p, 7) + "%";
+}
+
+void ParamBadge::Paint(Draw& w) {
+	Size sz = GetSize();
+	w.DrawRect(Rect(0, 0, sz.cx, sz.cy), White());
+	Font cap_f = SansSerif(10);
+	Font big_f = SansSerif(22).Bold();
+	Font rat_f = SansSerif(10);
+	w.DrawText(4, 3, head, cap_f, Gray());
+	w.DrawText(3, 15, big, big_f, Black());
+	for (int i = 0; i < ratios.GetCount(); i++)
+		w.DrawText(4, 44 + i * 11, ratios[i], rat_f, Color(60, 60, 70));
+}
+
 // Attention heatmap colormap: navy -> orange -> pale gold over gamma-spread
 // probability values (masked cells are drawn as flat dark grey).
 static Color AttnColor(double p) {
@@ -168,7 +213,7 @@ void BarList::Paint(Draw& d) {
 		String line;
 		int i = 0;
 		while (i <= caption.GetCount()) {
-			int j = caption.Find(i, ' ');
+			int j = caption.Find(' ', i);   // Find(chr, from), not (from, chr)
 			if (j < 0)
 				j = caption.GetCount();
 			String word = caption.Mid(i, j - i);
@@ -534,6 +579,8 @@ AttentionBandsWindow::AttentionBandsWindow() {
 	ctrl_col.Add(speed_slide.HSizePosZ(6, 6).TopPos(132, 22));
 	reset_button.SetLabel("Reset weights");
 	ctrl_col.Add(reset_button.HSizePosZ(6, 6).TopPos(162, 26));
+	gen_stream_opt.SetLabel("streaming");
+	gen_stream_opt.SetData(1);            // default: the animated streaming sampler
 
 	// Hover tips (Ctrl::Tip feeds this build's global tooltip system)
 	knob_head.Tip("Experiment controls: learning rate (upper slider) and the sliding-window band width (lower slider). Hover each slider for details.");
@@ -541,6 +588,7 @@ AttentionBandsWindow::AttentionBandsWindow() {
 	band_slide.Tip("Sliding-window attention (Mistral 7B, Sep 2023): each query attends only to the N most recent keys instead of the whole causal prefix. Watch the bright stripe in the heatmap and the flat-topped coverage bars slide; drag to FULL CAUSAL to restore the 2017 triangle and compare long-range access.");
 	speed_slide.Tip("Streaming generation speed in tokens per second. Low = watch the heatmap, coverage bars and prediction panel morph token by token while the sample grows; high = near-instant flood. Read live — dragging mid-stream affects the very next token.");
 	reset_button.Tip("Stop training, re-initialize all weights and optimizer moments, clear the loss history. The band width survives — it is experiment setup, not damage.");
+	gen_stream_opt.Tip("ON (default): Generate streams token by token — every panel morphs live, and Pause/Step walk the sample manually. OFF: the classic generate-all — one blocking autoregression pass, then the finished text and its final context appear at once.");
 
 	lr_slide.MinMax(0, 500);      lr_slide.SetData(100);    lr_slide <<= THISBACK(LrSlide);
 	band_slide.MinMax(1, BandNet::WIN);
@@ -555,7 +603,7 @@ AttentionBandsWindow::AttentionBandsWindow() {
 	side_split.Horz(ctrl_col, hsplit_grid);
 	side_split.SetPos(1500);               // ~15% controls column
 	side_split.SetMinPixels(0, 180);       // labels must stay readable
-	Add(side_split.HSizePos().VSizePos(4, 84));
+	Add(side_split.HSizePos().VSizePos(4, 96));
 
 	// Bottom control strip glued to the window's bottom edge — PuckWorld's
 	// BottomPos(bottom-margin, height) idiom, so it tracks any resize.
@@ -583,6 +631,29 @@ AttentionBandsWindow::AttentionBandsWindow() {
 	generate_button << THISBACK(GenerateClick);
 	pause_button << THISBACK(PauseClick);
 	step_button << THISBACK(StepClick);
+
+	Add(param_badge.LeftPos(748, 260).BottomPos(4, 76));
+	param_badge.Tip("This network's trainable-parameter count — the \"7B\"/\"27B\"-style number — with ratios against well-known reference models.");
+	Add(gen_stream_opt.LeftPos(654).BottomPos(24, 18));   // right next to Step, on the button row
+}
+
+// Workers must not outlive the window: Run() returns as soon as the window
+// closes, while a Training or (especially paused) Generation loop may still
+// be parked mid-iteration. Without this drain the worker keeps reading and
+// writing the destroyed object's members (ASAN: stack-use-after-return on
+// the window local in main — the "random" corruption crash signature).
+AttentionBandsWindow::~AttentionBandsWindow() {
+	lock.Enter();
+	running = false;
+	generating = false;
+	gen_paused = false;
+	gen_step_q = 0;
+	while (!stopped) {
+		lock.Leave();
+		Thread::Sleep(5);
+		lock.Enter();
+	}
+	lock.Leave();
 }
 
 void AttentionBandsWindow::Init() {
@@ -590,6 +661,21 @@ void AttentionBandsWindow::Init() {
 	String src = GetBandNetCorpusSource();
 	status_label.SetText(Format("corpus=%s, %d windows — press Train", src,
 	                            net.corpus_idx.GetCount() - BandNet::WIN));
+
+	// Model-size nameplate: this toy's trainable-parameter count against the
+	// reference models the "7B"/"27B" naming culture talks about.
+	{
+		int np = net.ParamCount();
+		struct { const char* name; double n; } refs[] = {
+			{ "GPT-2 (124M)",   124e6 },
+			{ "7B-class model",   7e9 },
+			{ "27B-class model", 27e9 },
+		};
+		Vector<String> ratios;
+		for (int i = 0; i < 3; i++)
+			ratios.Add(String("= ") + PctStr(100.0 * np / refs[i].n) + " of " + refs[i].name);
+		param_badge.Set("parameters — " + CommaInt(np) + " exact", HumanScale(np), ratios);
+	}
 	// Output pane: dataset notes as prose, the discovered vocabulary as
 	// neutral chips (no probabilities exist before any sampling ran).
 	Vector<String> onotes;
@@ -618,18 +704,54 @@ void AttentionBandsWindow::Init() {
 	loss_hist.Clear();
 	loss_pub = 0;
 
-	// Screenshot helper: ATTENTIONBANDS_DEMO_STEPS=<n> auto-trains n steps
-	// at startup and stops, giving a deterministic trained-state capture.
+	// Auto-training hooks: --train / --train=N CLI args, or
+	// ATTENTIONBANDS_DEMO_STEPS=<n>. Bare --train trains until Stop;
+	// --train=N stops after N steps (deterministic screenshot capture).
 	int demo_steps = 0;
+	bool start_train = false;
 	const char* ds = getenv("ATTENTIONBANDS_DEMO_STEPS");
-	if (ds && ds[0])
+	if (ds && ds[0]) {
 		demo_steps = atoi(ds);
-	if (demo_steps > 0)
+		start_train = true;
+	}
+	const Vector<String>& cl = CommandLine();
+	for (int i = 0; i < cl.GetCount(); i++) {
+		if (cl[i] == "--train") {
+			demo_steps = 0;
+			start_train = true;
+		}
+		else if (cl[i].Find("--train=") == 0) {
+			String ds = cl[i].Mid(8);
+			demo_steps = 0;
+			for (int k = 0; k < ds.GetCount(); k++) {
+				char c = ds[k];
+				if (c < '0' || c > '9') break;
+				demo_steps = demo_steps * 10 + (c - '0');
+			}
+			start_train = true;
+		}
+	}
+	demo_step_limit = demo_steps;
+	if (start_train)
 		TrainClick();
 }
 
 void AttentionBandsWindow::TrainClick() {
 	if (running)
+		return;
+	// Claim atomically under the lock: without this, a Train clicked in the
+	// gap between Generate's Thread::Start and its GuiEnable postback would
+	// run BOTH workers over the shared caches at once. stopped=false at claim
+	// time also keeps ResetClick's drain-wait from slipping through a worker
+	// that has not started yet.
+	lock.Enter();
+	bool busy = running || generating || gen_busy;
+	if (!busy) {
+		running = true;
+		stopped = false;
+	}
+	lock.Leave();
+	if (busy)
 		return;
 	Thread::Start(THISBACK(Training));
 }
@@ -650,10 +772,7 @@ void AttentionBandsWindow::Training() {
 	PostCallback(THISBACK(GuiEnable));
 	TimeStop ts;
 	int iter = 0;
-	int demo_steps = 0;
-	const char* ds = getenv("ATTENTIONBANDS_DEMO_STEPS");
-	if (ds && ds[0])
-		demo_steps = atoi(ds);
+	int demo_steps = demo_step_limit;   // Init resolved env/CLI once; worker just reads it
 
 	while (true) {
 		lock.Enter();
@@ -782,6 +901,7 @@ void AttentionBandsWindow::Generation() {
 	lock.Enter();
 	generating = true;
 	stopped = false;
+	gen_busy = true;
 	gen_mode = true;
 	prompt = gen_prompt_req;
 	count = gen_count_req;
@@ -846,6 +966,77 @@ void AttentionBandsWindow::Generation() {
 
 	lock.Enter();
 	generating = false;
+	gen_busy = false;           // only the worker itself may declare it done
+	stopped = true;
+	lock.Leave();
+	PostCallback(THISBACK(GuiReenable));
+	PostCallback(THISBACK(PublishSnap));
+	PostCallback(THISBACK(RefreshStatus));
+}
+
+// Classic generate-all (the toggle OFF path): one monolithic autoregression
+// pass under the lock — the pre-streaming behaviour — then a single publish
+// of the finished sample. The whole net.Generate call holds the lock, so the
+// UI stalls exactly like the original blocking Generate did.
+void AttentionBandsWindow::BatchGeneration() {
+	String prompt;
+	int count;
+	lock.Enter();
+	generating = true;
+	stopped = false;
+	gen_busy = true;
+	gen_mode = true;
+	prompt = gen_prompt_req;
+	count = gen_count_req;
+	Vector<int> hist;
+	Vector<double> sprob;
+	net.Generate(prompt, count, 0.75, &hist, &sprob);
+
+	// Chips/probs mirror the streaming pane's shape so PublishSnap needs no
+	// special case: every sampled id with its pick probability.
+	int sc = sprob.GetCount();
+	int base = hist.GetCount() - sc;
+	gen_chips.Clear();
+	gen_probs.Clear();
+	for (int i = base; i < hist.GetCount(); i++) {
+		gen_chips.Add(PrettyTok(net.vocab[hist[i]]));
+		gen_probs.Add(sprob[i - base]);
+	}
+	gen_done = sc;
+
+	// Snapshots from one forward over the sequence tail (right-aligned
+	// window, softmaxed final row).
+	const int T = SNAP_WIN;
+	int h = min(hist.GetCount(), T);
+	Vector<int> iwin(T);
+	int wb = hist.GetCount() - h;
+	for (int t = 0; t < T; t++) {
+		int pos = t - (T - h);
+		iwin[t] = pos < 0 ? hist[wb] : hist[wb + pos];
+	}
+	net.ForwardWindow(iwin, net.logits);
+	double mx = -1e300, sum = 0.0;
+	for (int j = 0; j < net.V; j++)
+		mx = max(mx, net.logits(T - 1, j));
+	snap_probs.SetCount(net.V);
+	for (int j = 0; j < net.V; j++) {
+		snap_probs[j] = exp(net.logits(T - 1, j) - mx);
+		sum += snap_probs[j];
+	}
+	for (int j = 0; j < net.V; j++) {
+		snap_probs[j] /= sum;
+		net.probs(T - 1, j) = snap_probs[j];
+	}
+	snap_att.SetCount(T * T);
+	for (int i = 0; i < T * T; i++)
+		snap_att[i] = net.att.d[i];
+	VCopy(snap_win, iwin);
+	snap_target = hist.GetCount() ? hist[hist.GetCount() - 1] : -1;
+	snap_gen_prompt = prompt;
+	snap_source = 1;
+
+	generating = false;
+	gen_busy = false;           // only the worker itself may declare it done
 	stopped = true;
 	lock.Leave();
 	PostCallback(THISBACK(GuiReenable));
@@ -1080,8 +1271,9 @@ void AttentionBandsWindow::GuiReenable() {
 }
 
 void AttentionBandsWindow::GenerateClick() {
-	if (running || generating)
+	if (running || generating || gen_busy)
 		return;
+	bool instant = !gen_stream_opt.GetData();   // widget read, UI thread only
 	lock.Enter();
 	gen_prompt_req = prompt_edit.Get();
 	gen_count_req = 400;
@@ -1090,8 +1282,15 @@ void AttentionBandsWindow::GenerateClick() {
 	gen_done = 0;
 	gen_paused = false;
 	gen_step_q = 0;
+	generating = true;              // claim before the worker starts (see TrainClick)
+	gen_busy = true;                // held until the worker fully exits, so a
+	stopped = false;                // Stop-then-Generate can't overlap two workers
+	gen_mode = true;
 	lock.Leave();
-	Thread::Start(THISBACK(Generation));
+	if (instant)
+		Thread::Start(THISBACK(BatchGeneration));
+	else
+		Thread::Start(THISBACK(Generation));
 }
 
 void AttentionBandsWindow::PauseClick() {
@@ -1111,7 +1310,7 @@ void AttentionBandsWindow::StepClick() {
 	lock.Enter();
 	if (!generating) {
 		// Idle Step starts a fresh session held in manual mode
-		if (running) {
+		if (running || gen_busy) {
 			lock.Leave();
 			return;
 		}
@@ -1122,6 +1321,10 @@ void AttentionBandsWindow::StepClick() {
 		gen_done = 0;
 		gen_paused = true;
 		gen_step_q = 0;
+		generating = true;          // claim before the worker starts (see TrainClick)
+		gen_busy = true;
+		stopped = false;
+		gen_mode = true;
 		lock.Leave();
 		pause_button.SetLabel("Resume");
 		Thread::Start(THISBACK(Generation));

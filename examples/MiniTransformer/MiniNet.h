@@ -89,6 +89,9 @@ struct MiniTransformerNet {
 	Vector<int> win_tok;        // WIN token indices of the current window
 
 	void Build(const String& text);
+	// Trainable-parameter count (weights + biases; gradients and optimizer
+	// moments excluded) — the GUI's "model size" nameplate reads this.
+	int ParamCount() const;
 	double TrainStep(int start);                       // one window, returns its loss
 	// Temperature sampling autoregression. If hist_out is given it receives
 	// the full token-id history (prompt ids followed by every sampled id),

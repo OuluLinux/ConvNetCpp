@@ -581,6 +581,13 @@ void MiniTransformerNet::AdamStep() {
 	}
 }
 
+int MiniTransformerNet::ParamCount() const {
+	int n = 0;
+	for (int i = 0; i < param_n; i++)
+		n += params[i]->r * params[i]->c;
+	return n;
+}
+
 double MiniTransformerNet::TrainStep(int start) {
 	const int T = WIN;
 	// Every window row must predict a next token, so the window plus its
