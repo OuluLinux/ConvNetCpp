@@ -306,18 +306,19 @@ void SchematicPane::Paint(Draw& w) {
 	x += bw + GAP;
 	SchArrow(w, x - GAP, x, midy);
 	SchBox(w, x, y, bw, BH, "embedding",
-	       model == 2 ? "input Vxh1" : ("Wil Vx" + IntStr(letter_size)), blk, edge);
+	       model == 3 ? "input Vxh1" : ("Wil Vx" + IntStr(letter_size)), blk, edge);
 	x += bw + GAP;
 	SchArrow(w, x - GAP, x, midy);
 
 	for (int d = 0; d < layers; d++) {
 		String sub;
-		if (model == 0)
-			sub = "relu, " + IntStr(layer_sizes[d]);
-		else if (model == 1)
-			sub = "f i o c, " + IntStr(layer_sizes[d]);
-		else
-			sub = "t-gate carry";
+		switch (model) {
+			case 0:  sub = "tanh, "   + IntStr(layer_sizes[d]); break;  // 1986 cell
+			case 1:  sub = "f i o c, " + IntStr(layer_sizes[d]); break; // LSTM gates
+			case 2:  sub = "z r n, "  + IntStr(layer_sizes[d]); break;  // GRU gates
+			case 3:  sub = "t-gate carry"; break;                       // RHN
+			default: sub = "relu, "   + IntStr(layer_sizes[d]); break;  // Karpathy-style
+		}
 		SchBox(w, x, y, bw, BH, "h" + IntStr(d + 1), sub, blk, edge);
 		SchLoop(w, x, bw, y, "h_t -> h_t+1");
 		if (d + 1 < layers) {
@@ -742,11 +743,12 @@ CharGen2Window::CharGen2Window() {
 	reset_button.SetLabel("Reset weights");
 	ctrl_col.Add(reset_button.HSizePosZ(6, 6).TopPos(208, 26));
 
-	model_list.Add("RNN").Add("LSTM").Add("Highway");
+	// Era order (paper years in the labels): tanh-RNN -> LSTM -> GRU -> Highway(RHN) -> ReLU char-RNN.
+	model_list.Add("RNN·tanh (1986)").Add("LSTM (1997)").Add("GRU (2014)").Add("Highway (2016)").Add("RNN·relu");
 	model_list.SetIndex(1);                 // LSTM default (CharGen v1's startup preset)
 	model_list.GoBegin();
 	model_list <<= THISBACK(ModelChange);
-	model_list.Tip("Recurrent architecture family: vanilla RNN with ReLU cells (2015-era Karpathy char-RNN style), LSTM gates (forget/input/output/write), or Recurrent Highway Networks (t-gate carry, Zilly & Srivastava 2016). Switching rebuilds the engine session from scratch — weights do not carry across families. The transformer/gpt modes of the v1 engine are deliberately absent here: they are unimplemented stubs.");
+	model_list.Tip("Recurrent architecture family in paper-year order. RNN·tanh (1986): the backprop-era cell — plain recurrence through tanh (Rumelhart, Hinton & Williams 1986; Elman's context form 1990); its bounded derivative is why it tolerates gradient clipping where the ReLU variant saturates. LSTM (1997): forget/input/output/write gates plus a separate cell state (Hochreiter & Schmidhuber). GRU (2014): update/reset gates sharing one carrier (Cho et al., EMNLP 2014). Highway (2016): t-gated carry, Recurrent Highway Networks (Zilly, Srivastava, Koutnik & Schmidhuber). RNN·relu: the modern char-RNN lineage (Karpathy-style, 2015 era) — no gate bounds its recurrent growth, so it saturates and needs clipval 1.0. Switching rebuilds the engine session from scratch — weights do not carry across families. The transformer/gpt modes of the v1 engine are deliberately absent here: they are unimplemented stubs.");
 
 	lr_slide.MinMax(0, 500);      lr_slide.SetData(100);   lr_slide <<= THISBACK(LrSlide);
 	lr_slide.Tip("Learning rate for the engine's built-in RMSProp (decay 0.999, clip 5.0, weight decay 1e-6). Too high diverges, too low crawls.");
@@ -855,14 +857,18 @@ void CharGen2Window::Init() {
 	}
 
 	// Startup architecture: dropdown default (LSTM), overridable via
-	// CHARGEN2_MODEL=rnn|lstm|highway for deterministic runs/screenshots
-	// (same spirit as MINITRANSFORMER_DEMO_STEPS/_TAB).
+	// CHARGEN2_MODEL=tanh_rnn|lstm|gru|highway|rnn for deterministic
+	// runs/screenshots (same spirit as MINITRANSFORMER_DEMO_STEPS/_TAB).
+	// "rnn" keeps its legacy meaning (the ReLU char-RNN entry, now idx 4).
 	int start_idx = 1;
 	const char* menv = getenv("CHARGEN2_MODEL");
 	if (menv) {
 		String ms(menv);
-		if      (ms == "rnn")     start_idx = 0;
-		else if (ms == "highway") start_idx = 2;
+		if      (ms == "tanh_rnn") start_idx = 0;
+		else if (ms == "lstm")     start_idx = 1;
+		else if (ms == "gru")      start_idx = 2;
+		else if (ms == "highway")  start_idx = 3;
+		else if (ms == "rnn")      start_idx = 4;
 	}
 	model_list.SetIndex(start_idx);   // ensure ModelChange sees a real transition later
 	ui_model = -1;
@@ -874,7 +880,7 @@ void CharGen2Window::Init() {
 	// Output pane: dataset notes + the discovered vocabulary as neutral chips.
 	Vector<String> onotes;
 	onotes.Add(String("output — training corpus (") + src + "), found " + IntStr(vocab.GetCount() - 1) + " characters:");
-	onotes.Add("Era demo #2 (docs/era-demos-roadmap.md): recurrent character models, the Karpathy char-RNN / LSTM lineage (2015).");
+	onotes.Add("Era demo #2 (docs/era-demos-roadmap.md): recurrent character models — pick the architecture by era: tanh-RNN (1986), LSTM (1997), GRU (2014), Recurrent Highway (2016), Karpathy-style ReLU char-RNN (2015).");
 	onotes.Add("Press Train to start; panels follow the most recent trained example. Generate samples text into this pane (tint = pick probability, '_' = space).");
 	Vector<String> otoks;
 	Vector<double> otp;
@@ -919,9 +925,16 @@ void CharGen2Window::Init() {
 		TrainClick();
 }
 
+// Dropdown order is era-chronological; the single source of truth for
+// display name / engine generator key / clipval per index.
+static const char* kModelNames[]  = { "RNN·tanh", "LSTM", "GRU", "Highway", "RNN·relu" };
+static const char* kModelGens[]   = { "tanh_rnn", "lstm",   "gru", "highway", "rnn"     };
+
 String CharGen2Window::ModelName() const {
 	int idx = model_list.GetIndex();
-	return idx == 0 ? "RNN" : (idx == 2 ? "Highway" : "LSTM");
+	if (idx < 0 || idx >= 5)
+		return "?";
+	return kModelNames[idx];
 }
 
 // (Re)build the engine session for the currently selected architecture:
@@ -930,13 +943,16 @@ String CharGen2Window::ModelName() const {
 // that Load casts back), so the string round-trip is the supported route.
 void CharGen2Window::BuildSession() {
 	int idx = model_list.GetIndex();
-	String gen = idx == 0 ? "rnn" : (idx == 2 ? "highway" : "lstm");
+	if (idx < 0 || idx >= 5)
+		return;
+	String gen = kModelGens[idx];
 	// Plain ReLU-RNN saturates into softmax winner-take-all (p->0 on some
 	// targets => ppl inf lockup) under per-element clipping of +-5: its
 	// hidden state self-recurs without any gate to bound it. Empirically
-	// clipval 1.0 keeps it finite and fast-converging; gated models are
-	// stable at 5.0. Mirrors CharGen v1's tighter transformer-mode clips.
-	String clip = idx == 0 ? "1.0" : "5.0";
+	// clipval 1.0 keeps it finite and fast-converging. The tanh cell is
+	// bounded-derivative like the gated families and is stable at 5.0 too.
+	// Mirrors CharGen v1's tighter transformer-mode clips.
+	String clip = idx == 4 ? "1.0" : "5.0";
 	String js_str = String("{\n")
 	              + "\t\"generator\":\"" + gen + "\",\n"
 	              + "\t\"hidden_sizes\":[20,20],\n"
@@ -1772,18 +1788,23 @@ int CharGen2SelfTest() {
 		}
 	}
 
-	// (3) RNN + Highway smoke: init, train briefly, param sanity
+	// (3) Family smokes: init, train briefly, param sanity — every
+	// generator CharGen2 can build, in era order.
 	{
-		// RNN smoke uses clipval 1.0 for the same reason BuildSession does:
-		// plain ReLU recurrence saturates into a winner-take-all softmax
-		// (p -> exactly 0 on some targets => log2(0) = inf lockup) under
-		// +-5 per-element gradient clipping. Gated models are fine at 5.0.
+		// RNN·relu smoke uses clipval 1.0 for the same reason BuildSession
+		// does: plain ReLU recurrence saturates into a winner-take-all
+		// softmax (p -> exactly 0 on some targets => log2(0) = inf lockup)
+		// under +-5 per-element gradient clipping. Bounded-derivative tanh
+		// and the gated families are fine at 5.0.
 		struct SmokeCfg { const char* gen; const char* clip; };
-		SmokeCfg cfgs[2] = {
-			{ "rnn",     "1.0" },
-			{ "highway", "5.0" },
+		SmokeCfg cfgs[5] = {
+			{ "tanh_rnn", "5.0" },   // 1986 cell
+			{ "lstm",     "5.0" },   // 1997
+			{ "gru",      "5.0" },   // 2014
+			{ "highway",  "5.0" },   // 2016
+			{ "rnn",      "1.0" },   // Karpathy-style ReLU
 		};
-		for (int g = 0; g < 2; g++) {
+		for (int g = 0; g < 5; g++) {
 			SeedRandom(7);
 			RecurrentSession ses;
 			String js_str = String("{\n\t\"generator\":\"") + cfgs[g].gen + "\",\n\t\"hidden_sizes\":[20,20],"

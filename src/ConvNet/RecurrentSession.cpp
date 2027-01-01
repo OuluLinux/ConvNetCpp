@@ -32,10 +32,12 @@ RecurrentSession::~RecurrentSession() {
 
 int RecurrentSession::GetMatCount() {
 	int count = 0;
-	if (mode == MODE_RNN)
+	if (mode == MODE_RNN || mode == MODE_TANH_RNN)
 		count = rnn_model.GetCount() * RNNModel::GetCount();
 	else if (mode == MODE_LSTM)
 		count = lstm_model.GetCount() * LSTMModel::GetCount();
+	else if (mode == MODE_GRU)
+		count = gru_model.GetCount() * GRUModel::GetCount();
 	else if (mode == MODE_HIGHWAY)
 		count = hw_model.GetCount() * HighwayModel::GetCount() + 2;
 	else if (mode == MODE_TRANSFORMER)
@@ -52,13 +54,17 @@ int RecurrentSession::GetMatCount() {
 
 MatId RecurrentSession::GetMat(int i) {
 	int count = 0, cols = 0, rows = 0;
-	if (mode == MODE_RNN) {
+	if (mode == MODE_RNN || mode == MODE_TANH_RNN) {
 		rows = rnn_model.GetCount();
 		cols = RNNModel::GetCount();
 	}
 	else if (mode == MODE_LSTM) {
 		rows = lstm_model.GetCount();
 		cols = LSTMModel::GetCount();
+	}
+	else if (mode == MODE_GRU) {
+		rows = gru_model.GetCount();
+		cols = GRUModel::GetCount();
 	}
 	else if (mode == MODE_HIGHWAY) {
 		rows = hw_model.GetCount();
@@ -79,18 +85,21 @@ MatId RecurrentSession::GetMat(int i) {
 		}
 	} else {
 		int col = i % cols;
-		if (mode == MODE_RNN) {
+		if (mode == MODE_RNN || mode == MODE_TANH_RNN) {
 			return rnn_model[row].GetMat(col);
 		}
 		else if (mode == MODE_LSTM) {
 			return lstm_model[row].GetMat(col);
+		}
+		else if (mode == MODE_GRU) {
+			return gru_model[row].GetMat(col);
 		}
 		else if (mode == MODE_HIGHWAY) {
 			return hw_model[row].GetMat(col);
 		}
 		else Panic("Invalid mode");
 	}
-	
+
 	return Wil;
 }
 
@@ -106,11 +115,14 @@ void RecurrentSession::Init() {
 		RandMat(input_size, letter_size, 0, 0.08, Wil);
 	     
 	
-	if (mode == MODE_RNN) {
-		InitRNN();
+	if (mode == MODE_RNN || mode == MODE_TANH_RNN) {
+		InitRNN();   // identical weight shapes; the cell activation differs per step
 	}
 	else if (mode == MODE_LSTM) {
 		InitLSTM();
+	}
+	else if (mode == MODE_GRU) {
+		InitGRU();
 	}
 	else if (mode == MODE_HIGHWAY) {
 		InitHighway();
@@ -127,7 +139,8 @@ void RecurrentSession::Init() {
 }
 
 void RecurrentSession::InitGraphs() {
-	ASSERT(mode == MODE_RNN || mode == MODE_LSTM || mode == MODE_HIGHWAY || mode == MODE_TRANSFORMER || mode == MODE_GPT);
+	ASSERT(mode == MODE_RNN || mode == MODE_LSTM || mode == MODE_HIGHWAY || mode == MODE_TRANSFORMER || mode == MODE_GPT
+	    || mode == MODE_TANH_RNN || mode == MODE_GRU);
 	
 	step_cache.Clear();
 	int hidden_count = hidden_sizes.GetCount();
@@ -164,10 +177,12 @@ void RecurrentSession::InitGraphs() {
 			for (int j = 0; j < hidden_count; j++) {
 				hidden_graphs[j].SetPool(*this);
 
-				if (mode == MODE_RNN)
-					InitRNN(i, j, hidden_graphs[j]);
+				if (mode == MODE_RNN || mode == MODE_TANH_RNN)
+					InitRNN(i, j, hidden_graphs[j]);   // picks tanh vs relu cell inside
 				else if (mode == MODE_LSTM)
 					InitLSTM(i, j, hidden_graphs[j]);
+				else if (mode == MODE_GRU)
+					InitGRU(i, j, hidden_graphs[j]);
 				else if (mode == MODE_HIGHWAY)
 					InitHighway(i, j, hidden_graphs[j]);
 			}
@@ -211,8 +226,13 @@ void RecurrentSession::InitRNN(int i, int j, GraphTree& g) {
 	
 	MatId h0 = g.Mul(m.Wxh, input_vector);
 	MatId h1 = g.Mul(m.Whh, hidden_prev);
-	MatId hidden_d = g.Relu(g.Add(g.Add(h0, h1), m.bhh));
-	
+	// MODE_RNN keeps the ReLU cell (Karpathy-style char-RNN lineage, 2015);
+	// MODE_TANH_RNN swaps in tanh — the bounded-derivative ancestor of the
+	// family (Rumelhart/Hinton/Williams 1986 backprop era; Elman's context
+	// form 1990). Weights and plumbing are otherwise identical.
+	MatId pre_act = g.Add(g.Add(h0, h1), m.bhh);
+	MatId hidden_d = mode == MODE_TANH_RNN ? g.Tanh(pre_act) : g.Relu(pre_act);
+
 	hidden_nexts[j] = hidden_d;
 	
 	// one decoder to outputs at end
@@ -313,6 +333,77 @@ void RecurrentSession::InitLSTM(int i, int j, GraphTree& g) {
 	}
 }
 
+
+// Gated Recurrent Unit — Cho, van Merrienboer, Bahdanau, Bengio, EMNLP 2014.
+// Single hidden carrier (no cell state like LSTM): update gate z decides how
+// much of the candidate replaces the previous hidden state, reset gate r
+// scales the recurrent part of the candidate pre-activation.
+void RecurrentSession::InitGRU() {
+	int hidden_size = 0;
+
+	gru_model.SetCount(hidden_sizes.GetCount());
+	for (int d = 0; d < hidden_sizes.GetCount(); d++) {
+		GRUModel& m = gru_model[d];
+		int prev_size = d == 0 ? letter_size : hidden_sizes[d - 1];
+		hidden_size = hidden_sizes[d];
+
+		RandMat(hidden_size, prev_size,   0, 0.08, m.Wzx);
+		RandMat(hidden_size, hidden_size, 0, 0.08, m.Wzh);
+		InitMat(m.bz, 1, hidden_size, 0);
+		RandMat(hidden_size, prev_size,   0, 0.08, m.Wrz);
+		RandMat(hidden_size, hidden_size, 0, 0.08, m.Wrh);
+		InitMat(m.br, 1, hidden_size, 0);
+		RandMat(hidden_size, prev_size,   0, 0.08, m.Wnz);
+		RandMat(hidden_size, hidden_size, 0, 0.08, m.Wnh);
+		InitMat(m.bn, 1, hidden_size, 0);
+	}
+
+	// decoder params
+	RandMat(output_size, hidden_size, 0, 0.08, Whd);
+	InitMat(bd, 1, output_size, 0);
+}
+
+void RecurrentSession::InitGRU(int i, int j, GraphTree& g) {
+	GRUModel& m = gru_model[j];
+
+	g.Clear();
+
+	Vector<MatId>& hidden_prevs = this->hidden_prevs[i];
+	Vector<MatId>& hidden_nexts = this->hidden_prevs[i+1];
+
+	if (j == 0) {
+		input = g.RowPluck(i, Wil);
+	}
+
+	MatId input_vector = j == 0 ? input : hidden_nexts[j-1];
+	MatId hidden_prev = hidden_prevs[j];
+
+	// z = sigmoid(Wzx x + Wzh h + bz)     (update gate)
+	MatId gz0 = g.Mul(m.Wzx, input_vector);
+	MatId gz1 = g.Mul(m.Wzh, hidden_prev);
+	MatId z   = g.Sigmoid(g.Add(g.Add(gz0, gz1), m.bz));
+
+	// r = sigmoid(Wrz x + Wrh h + br)     (reset gate)
+	MatId rz0 = g.Mul(m.Wrz, input_vector);
+	MatId rz1 = g.Mul(m.Wrh, hidden_prev);
+	MatId r   = g.Sigmoid(g.Add(g.Add(rz0, rz1), m.br));
+
+	// n = tanh(Wnz x + r*(Wnh h + bn))    (candidate)
+	MatId nh  = g.Add(g.Mul(m.Wnh, hidden_prev), m.bn);
+	MatId nz0 = g.Mul(m.Wnz, input_vector);
+	MatId n   = g.Tanh(g.Add(nz0, g.EltMul(r, nh)));
+
+	// h' = (1 - z)*n + z*h                 (single carrier, no cell state)
+	MatId c_gate = g.AddConstant(1, g.MulConstant(-1, z));
+	MatId hidden_d = g.Add(g.EltMul(n, c_gate), g.EltMul(z, hidden_prev));
+
+	hidden_nexts[j] = hidden_d;
+
+	// one decoder to outputs at end
+	if (j == hidden_prevs.GetCount() - 1) {
+		g.Add(g.Mul(Whd, hidden_d), bd);
+	}
+}
 
 /*
 	Recurrent Highway Networks (Zilly and Srivastava et al., 2016)
@@ -669,6 +760,8 @@ void RecurrentSession::Load(const ValueMap& js) {
 	LOAD(generator);
 	if (generator == "lstm") mode = MODE_LSTM;
 	else if (generator == "rnn") mode = MODE_RNN;
+	else if (generator == "tanh_rnn") mode = MODE_TANH_RNN;
+	else if (generator == "gru") mode = MODE_GRU;
 	else if (generator == "transformer") mode = MODE_TRANSFORMER;
 	else if (generator == "gpt") mode = MODE_GPT;
 	else mode = MODE_HIGHWAY;  // Default to highway for backward compatibility
@@ -695,7 +788,8 @@ void RecurrentSession::Load(const ValueMap& js) {
 		#undef LOADVOL
 		
 		if      (mode == MODE_LSTM)		{lstm_model.SetCount(hidden_sizes.GetCount());}
-		else if (mode == MODE_RNN)		{rnn_model.SetCount(hidden_sizes.GetCount());}
+		else if (mode == MODE_RNN || mode == MODE_TANH_RNN) {rnn_model.SetCount(hidden_sizes.GetCount());}
+		else if (mode == MODE_GRU)		{gru_model.SetCount(hidden_sizes.GetCount());}
 		else if (mode == MODE_HIGHWAY)  {hw_model.SetCount(hidden_sizes.GetCount());}
 		else Panic("Invalid mode");
 		
@@ -716,11 +810,24 @@ void RecurrentSession::Load(const ValueMap& js) {
 				LOADMODVOL(bc);
 				#undef LOADMODVOL
 			}
-			else if (mode == MODE_RNN) {
+			else if (mode == MODE_RNN || mode == MODE_TANH_RNN) {
 				#define LOADMODVOL(x) {ValueMap map = model.GetValue(model.Find(#x + IntStr(i))); Get(rnn_model[i].x).Load(map);}
 				LOADMODVOL(Wxh);
 				LOADMODVOL(Whh);
 				LOADMODVOL(bhh);
+				#undef LOADMODVOL
+			}
+			else if (mode == MODE_GRU) {
+				#define LOADMODVOL(x) {ValueMap map = model.GetValue(model.Find(#x + IntStr(i))); Get(gru_model[i].x).Load(map);}
+				LOADMODVOL(Wzx);
+				LOADMODVOL(Wzh);
+				LOADMODVOL(bz);
+				LOADMODVOL(Wrz);
+				LOADMODVOL(Wrh);
+				LOADMODVOL(br);
+				LOADMODVOL(Wnz);
+				LOADMODVOL(Wnh);
+				LOADMODVOL(bn);
 				#undef LOADMODVOL
 			}
 			else if (mode == MODE_HIGHWAY) {
@@ -740,6 +847,8 @@ void RecurrentSession::Store(ValueMap& js) {
 	String generator;
 	if (mode == MODE_LSTM) generator = "lstm";
 	else if (mode == MODE_RNN) generator = "rnn";
+	else if (mode == MODE_TANH_RNN) generator = "tanh_rnn";
+	else if (mode == MODE_GRU) generator = "gru";
 	else if (mode == MODE_TRANSFORMER) generator = "transformer";
 	else if (mode == MODE_GPT) generator = "gpt";
 	else generator = "highway";  // Default to highway for backward compatibility
@@ -805,6 +914,7 @@ void RecurrentSession::Serialize(Stream& s) {
 	  % hw_model
 	  % lstm_model
 	  % rnn_model
+	  % gru_model   // appended family field — stream layout changed with MODE_GRU/MODE_TANH_RNN
 	  % Whd % bd % Wil
 	  % noise_i[0] % noise_i[1]
 	  % step_cache
@@ -853,8 +963,16 @@ int RecurrentSession::ParamCount() const {
 	for(int d = 0; d < hidden_sizes.GetCount(); d++) {
 		switch (mode) {
 			case MODE_RNN:
+			case MODE_TANH_RNN:   // same three matrices, tanh cell only differs in the graph
 				add(rnn_model[d].Wxh); add(rnn_model[d].Whh); add(rnn_model[d].bhh);
 				break;
+			case MODE_GRU: {
+				const GRUModel& m = gru_model[d];
+				add(m.Wzx); add(m.Wzh); add(m.bz);
+				add(m.Wrz); add(m.Wrh); add(m.br);
+				add(m.Wnz); add(m.Wnh); add(m.bn);
+				break;
+			}
 			case MODE_LSTM: {
 				const LSTMModel& m = lstm_model[d];
 				add(m.Wix); add(m.Wih); add(m.bi);

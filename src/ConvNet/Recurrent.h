@@ -230,9 +230,9 @@ struct LSTMModel : Moveable<LSTMModel> {
 };
 
 struct RNNModel : Moveable<RNNModel> {
-	
+
 	MatId Wxh, Whh, bhh;
-	
+
 	static int GetCount() {return 3;}
 	MatId GetMat(int i) {
 		ASSERT(i >= 0 && i < 3);
@@ -243,9 +243,51 @@ struct RNNModel : Moveable<RNNModel> {
 			default: return bhh;
 		}
 	}
-	
+
 	void Serialize(Stream& s) {
 		s % Wxh % Whh % bhh;
+	}
+};
+
+/*
+	Gated Recurrent Unit (Cho, van Merrienboer, Bahdanau, Bengio — EMNLP 2014,
+	"Learning Phrase Representations using RNN Encoder-Decoder..."). Nine
+	matrices per layer: update gate z, reset gate r, candidate n, with
+
+		z = sigmoid(Wzx x + Wzh h_prev + bz)
+		r = sigmoid(Wrz x + Wrh h_prev + br)
+		n = tanh(    Wnz x + r*(Wnh h_prev + bn))
+		h_next = (1 - z) * n + z * h_prev
+
+	Single hidden carrier — unlike LSTM there is no second cell state, so the
+	session's cell_prevs stay unused in this mode. Era placement: between
+	LSTM (Hochreiter & Schmidhuber 1997) and Highway/RHN (Zilly et al. 2016);
+	the plain-tanh ancestor is the backprop era (Rumelhart, Hinton, Williams
+	1986; Elman's context form 1990).
+*/
+struct GRUModel : Moveable<GRUModel> {
+
+	MatId Wzx, Wzh, bz, Wrz, Wrh, br, Wnz, Wnh, bn;
+
+	static int GetCount() {return 9;}
+	MatId GetMat(int i) {
+		ASSERT(i >= 0 && i < 9);
+		switch (i) {
+			case 0: return Wzx;
+			case 1: return Wzh;
+			case 2: return bz;
+			case 3: return Wrz;
+			case 4: return Wrh;
+			case 5: return br;
+			case 6: return Wnz;
+			case 7: return Wnh;
+			case 8: return bn;
+			default: return bn;
+		}
+	}
+
+	void Serialize(Stream& s) {
+		s % Wzx % Wzh % bz % Wrz % Wrh % br % Wnz % Wnh % bn;
 	}
 };
 
