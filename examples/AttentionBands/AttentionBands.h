@@ -2,6 +2,7 @@
 #define _ATTENTIONBANDS_h_
 
 #include <CtrlLib/CtrlLib.h>
+#include <TokenViz/TokenViz.h>
 #include "BandNet.h"
 
 // GUI shell around the sliding-window-attention toy core (BandNet = a copy
@@ -166,6 +167,15 @@ struct AttentionBandsWindow : public TopWindow {
 	// grid); the grid's left pane stacks the attention heatmap over the
 	// coverage strip, its right side splits into two rows of two panels.
 	Splitter hsplit_grid, vleft_col, vsplit_rows, hsplit_top, hsplit_bot;
+
+	// Two-page tab strip: the panel page above, and the shared input-
+	// tokenization / vocabulary board. The strip is used for its tabs only —
+	// both pages anchor off the window directly and PageChanged flips their
+	// visibility (the MiniTransformer pattern; this shell had no TabCtrl
+	// before the Tokens tab arrived).
+	TabCtrl pages;
+	TokenBoard tok_board;                // shared package examples/TokenViz
+	void PageChanged();
 
 	Mutex lock;
 	bool running = false;

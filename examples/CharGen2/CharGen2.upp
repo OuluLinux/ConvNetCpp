@@ -2,7 +2,8 @@ description "CharGen2 era demo — recurrent character models (RNN / LSTM / High
 
 uses
 	CtrlLib,
-	ConvNet;
+	ConvNet,
+	TokenViz;
 
 options
 	"-I.";

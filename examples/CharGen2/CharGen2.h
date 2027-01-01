@@ -6,6 +6,7 @@
 using namespace Upp;
 
 #include <ConvNet/RecurrentSession.h>
+#include <TokenViz/TokenViz.h>
 
 // CharGen2 — era demo #2 of docs/era-demos-roadmap.md: recurrent character
 // models (the Karpathy-char-RNN / LSTM lineage, 2015) rendered with the same
@@ -176,6 +177,14 @@ struct CharGen2Window : public TopWindow {
 	Button reset_button;
 
 	Splitter hsplit_grid, vleft_col, vsplit_bot;
+
+	// Two-page tab strip: the panel page above, and the shared input-
+	// tokenization / vocabulary board (examples/TokenViz) showing this demo's
+	// character-level vocab and space-grouped words. Strip used for tabs only;
+	// both pages anchor off the window and PageChanged flips visibility.
+	TabCtrl pages;
+	TokenBoard tok_board;
+	void PageChanged();
 
 	int ui_model = -1;                          // last architecture index applied
 	Vector<double> hook_step_probs;             // engine-hook stream, folded per tick

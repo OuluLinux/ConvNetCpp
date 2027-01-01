@@ -603,7 +603,28 @@ AttentionBandsWindow::AttentionBandsWindow() {
 	side_split.Horz(ctrl_col, hsplit_grid);
 	side_split.SetPos(1500);               // ~15% controls column
 	side_split.SetMinPixels(0, 180);       // labels must stay readable
-	Add(side_split.HSizePos().VSizePos(4, 96));
+	// TabCtrl BEFORE the full-area pages underneath it: its Paint fills the
+	// body below the strip with an opaque colour, so a later-added TabCtrl
+	// would paint over both pages (the documented MiniTransformer trap).
+	pages.Add("Panels");
+	pages.Add("Tokens");
+	pages.WhenSet = THISBACK(PageChanged);
+	tok_board.title = "input tokenization — what the syllable tokenizer found in the corpus";
+	Add(pages.HSizePos().VSizePos(4, 96));
+	const int tab_strip = 30;
+	Add(side_split.HSizePos().VSizePos(tab_strip, 96));
+	Add(tok_board.HSizePos().VSizePos(tab_strip, 96));
+	tok_board.Hide();
+	// ATTENTIONBANDS_TAB=<n> picks the startup tab (deterministic screenshots,
+	// same role as MINITRANSFORMER_TAB).
+	{
+		const char* ts = getenv("ATTENTIONBANDS_TAB");
+		if (ts && ts[0]) {
+			int t = atoi(ts);
+			pages.Set(t < 0 ? 0 : (t > 1 ? 1 : t));
+		}
+	}
+	PageChanged();
 
 	// Bottom control strip glued to the window's bottom edge — PuckWorld's
 	// BottomPos(bottom-margin, height) idiom, so it tracks any resize.
@@ -661,6 +682,15 @@ void AttentionBandsWindow::Init() {
 	String src = GetBandNetCorpusSource();
 	status_label.SetText(Format("corpus=%s, %d windows — press Train", src,
 	                            net.corpus_idx.GetCount() - BandNet::WIN));
+
+	// Shared tokenization tab: the net's own vocab/corpus data, so the panel
+	// can never disagree with the model.
+	tok_board.SetTokens(src, net.vocab, net.corpus_idx);
+	{
+		Vector<Vector<int>> words;
+		GroupWords(net.corpus_idx, net.vocab, " ", words);
+		tok_board.SetWords(words);
+	}
 
 	// Model-size nameplate: this toy's trainable-parameter count against the
 	// reference models the "7B"/"27B" naming culture talks about.
@@ -1224,6 +1254,14 @@ void AttentionBandsWindow::ResetClick() {
 	lock.Leave();
 	PostCallback(THISBACK(PublishSnap));
 	PostCallback(THISBACK(RefreshStatus));
+}
+
+// Tab strip -> which page shows. Both pages anchor off the window directly;
+// only visibility flips (the MiniTransformer pattern, minus FullPane hosts).
+void AttentionBandsWindow::PageChanged() {
+	bool tok = pages.Get() == 1;
+	tok_board.Show(tok);
+	side_split.Show(!tok);
 }
 
 void AttentionBandsWindow::RefreshStatus() {

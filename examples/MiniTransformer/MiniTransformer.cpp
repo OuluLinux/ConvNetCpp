@@ -931,10 +931,13 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	pipe_split.SetPos(5600);               // schematic gets the larger share
 	pipe_split.SetMinPixels(0, 210);       // chips need their band back
 	map_host.Put(pipe_split);
+	tok_board.title = "input tokenization — what the syllable tokenizer found in the corpus";
+	tok_host.Put(tok_board);
 	pipeline.Pick = THISBACK(PipePicked);
 	pipeline.sel = pipe_sel;
 	pages.Add("Panels");
 	pages.Add("Pipeline map");
+	pages.Add("Tokens");
 	pages.WhenSet = THISBACK(PageChanged);
 	const int strip = 30;   // room for the tab strip above the content
 	// TabCtrl must be ADDED FIRST: TabCtrl::Paint fills its whole body below
@@ -945,7 +948,9 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	Add(pages.HSizePos().VSizePos(4, 96));
 	Add(side_split.HSizePos().VSizePos(strip, 84));
 	Add(map_host.HSizePos().VSizePos(strip, 84));
+	Add(tok_host.HSizePos().VSizePos(strip, 84));
 	map_host.Hide();
+	tok_host.Hide();
 	// MINITRANSFORMER_TAB=<n> picks the startup tab, same deterministic-
 	// screenshot role as MINITRANSFORMER_DEMO_STEPS.
 	const char* ts = getenv("MINITRANSFORMER_TAB");
@@ -1014,6 +1019,15 @@ void MiniTransformerWindow::Init() {
 	String src = GetMiniTransformerCorpusSource();
 	status_label.SetText(Format("corpus=%s, %d windows — press Train", src,
 	                            net.corpus_idx.GetCount() - MiniTransformerNet::WIN));
+
+	// Shared tokenization tab: feed it the net's own vocab/corpus data so the
+	// panel can never disagree with the model (same corpus object both read).
+	tok_board.SetTokens(src, net.vocab, net.corpus_idx);
+	{
+		Vector<Vector<int>> words;
+		GroupWords(net.corpus_idx, net.vocab, " ", words);
+		tok_board.SetWords(words);
+	}
 
 	// Model-size nameplate: this toy's trainable-parameter count against the
 	// reference models the "7B"/"27B" naming culture talks about.
@@ -1330,9 +1344,12 @@ void MiniTransformerWindow::Generation() {
 }
 
 void MiniTransformerWindow::PageChanged() {
-	bool map = pages.Get() == 1;
+	int pg = pages.Get();
+	bool map = pg == 1;
+	bool tok = pg == 2;
 	map_host.Show(map);
-	side_split.Show(!map);
+	tok_host.Show(tok);
+	side_split.Show(!map && !tok);
 }
 
 // Pipeline-map click -> repoint the inspector at the picked unit.

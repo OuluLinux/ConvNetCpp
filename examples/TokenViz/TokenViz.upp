@@ -1,0 +1,11 @@
+description "TokenViz — shared input-tokenization / vocabulary board for the era-demo GUIs (no engine dependencies)";
+
+uses
+	CtrlLib;
+
+options
+	"-I.";
+
+file
+	TokenViz.h,
+	TokenViz.cpp;

@@ -2,6 +2,7 @@
 #define _MINITRANSFORMER_h_
 
 #include <CtrlLib/CtrlLib.h>
+#include <TokenViz/TokenViz.h>
 #include "MiniNet.h"
 
 // GUI shell around the hand-rolled MiniTransformerNet: Train/Stop/Generate
@@ -209,6 +210,8 @@ struct MiniTransformerWindow : public TopWindow {
 	// tab so the schematic never has to squeeze into a splitter row.
 	TabCtrl pages;
 	FullPane map_host;
+	TokenBoard tok_board;                  // shared input-tokenization / vocab board
+	FullPane tok_host;
 	Splitter pipe_split;                   // [pipeline schematic | stage inspector]
 	PipelineMap pipeline;
 	StageInspector inspector;

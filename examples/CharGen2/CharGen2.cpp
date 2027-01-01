@@ -763,7 +763,27 @@ CharGen2Window::CharGen2Window() {
 	side_split.Horz(ctrl_col, hsplit_grid);
 	side_split.SetPos(1500);
 	side_split.SetMinPixels(0, 180);
-	Add(side_split.HSizePos().VSizePos(4, 96));
+	// TabCtrl BEFORE the full-area pages underneath it (its Paint fills the
+	// body below the strip opaquely — the documented MiniTransformer trap).
+	pages.Add("Panels");
+	pages.Add("Tokens");
+	pages.WhenSet = THISBACK(PageChanged);
+	tok_board.title = "input tokenization — the character-level vocabulary of the corpus";
+	Add(pages.HSizePos().VSizePos(4, 96));
+	const int tab_strip = 30;
+	Add(side_split.HSizePos().VSizePos(tab_strip, 96));
+	Add(tok_board.HSizePos().VSizePos(tab_strip, 96));
+	tok_board.Hide();
+	// CHARGEN2_TAB=<n> picks the startup tab (deterministic screenshots,
+	// same role as MINITRANSFORMER_TAB).
+	{
+		const char* ts = getenv("CHARGEN2_TAB");
+		if (ts && ts[0]) {
+			int t = atoi(ts);
+			pages.Set(t < 0 ? 0 : (t > 1 ? 1 : t));
+		}
+	}
+	PageChanged();
 
 	// Bottom control strip
 	Add(status_label.LeftPos(6).BottomPos(52, 22));
@@ -814,6 +834,24 @@ void CharGen2Window::Init() {
 	BuildCharVocab(lines, vocab, char_id);
 	if (lines.IsEmpty() || vocab.GetCount() < 3) {
 		Panic("CharGen2: corpus produced an empty vocabulary");
+	}
+
+	// Shared tokenization tab: this demo's own vocab + every corpus char as
+	// its id sequence (counts derived there); words group at space chars.
+	{
+		Vector<int> idx;
+		for (int li = 0; li < lines.GetCount(); li++) {
+			const String& s = lines[li];
+			for (int k = 0; k < s.GetCount(); k++) {
+				int id = char_id[(unsigned char)s[k]];
+				if (id >= 0)
+					idx.Add(id);
+			}
+		}
+		tok_board.SetTokens(src, vocab, idx);
+		Vector<Vector<int>> words;
+		GroupWords(idx, vocab, " ", words);
+		tok_board.SetWords(words);
 	}
 
 	// Startup architecture: dropdown default (LSTM), overridable via
@@ -1476,6 +1514,13 @@ void CharGen2Window::PublishSnap() {
 		loss_curve.Add(hist_tail[i]);
 
 	RefreshStatus();
+}
+
+// Tab strip -> which page shows (the MiniTransformer pattern, minus hosts).
+void CharGen2Window::PageChanged() {
+	bool tok = pages.Get() == 1;
+	tok_board.Show(tok);
+	side_split.Show(!tok);
 }
 
 void CharGen2Window::RefreshStatus() {
