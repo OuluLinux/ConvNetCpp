@@ -1,0 +1,17 @@
+description "CharGen2 era demo — recurrent character models (RNN / LSTM / Highway) with full live panels";
+
+uses
+	CtrlLib,
+	ConvNet;
+
+options
+	"-I.";
+
+file
+	main.cpp,
+	CharGen2.h,
+	CharGen2.cpp;
+
+mainconfig
+	"" = "GUI",
+	"" = "GUI DEBUG";
