@@ -5,24 +5,40 @@
 
 using namespace Upp;
 
-// Shared input-tokenization / vocabulary board for the era-demo GUIs
-// (MiniTransformer, AttentionBands, CharGen2). Pure display widget — no
-// engine dependencies: each example feeds it whatever token data its own
-// net/vocab already holds, so the panel never disagrees with the model.
+// Shared input-tokenization / vocabulary viewer for the era-demo GUIs
+// (MiniTransformer, AttentionBands, CharGen2). Pure presentation widgets —
+// no engine dependencies: each example feeds it whatever token data its own
+// net/vocab already holds, so the panel can never disagree with the model.
 //
-// Two stacked sections in one scrollable pane:
-//   VOCABULARY — one row per discovered token: id, chip, corpus occurrence
-//                count and a proportional bar (frequency view).
-//   WORDS      — the corpus re-grouped into words (chip runs separated by a
-//                wider boundary rule), so multi-token words like
-//                rab+bit are visible as words instead of loose syllables.
-// The chip grammar matches the output TokenPanes (quantized tint steps,
-// space tokens drawn as '_', single-pixel rules) so input and output read
-// as one system.
+// Layout per the user's spec: TWO independent scroll areas separated by a
+// real U++ Splitter (horz — the lists sit side by side):
+//   vocab list — own ArrayCtrl, one row per discovered token
+//                (id | tinted chip | occurrence count | frequency bar)
+//   word list  — own ArrayCtrl, one row per word:
+//                column 1 = the full word (syllables concatenated back),
+//                column 2 = the word separated into its token chips
+// Each ArrayCtrl carries its own framework scrollbar / wheel / keyboard.
+// The first version merged both sections into ONE custom-drawn pane with a
+// hand-rolled fake scrollbar — replaced after the user flagged both the
+// merged scroll area and the missing Splitter/ArrayCtrl structure.
+//
+// Chip grammar matches the output TokenPanes (quantized tint steps, space
+// tokens drawn as '_', thin rules between adjacent chips).
+
+// Lookup context shared by the chip/bar Display objects (they live inside
+// this file's anonymous namespace; the vectors are TokenBoard members whose
+// addresses stay stable, so raw pointers are safe for the widget lifetime).
+struct TokenVizCtx {
+	const Vector<String>* vocab;    // label by id (' ' for the toy tokenizer)
+	const Vector<int>*    counts;   // occurrence count by id
+	double cmax = 1;                // highest count, for normalized tints
+};
 
 class TokenBoard : public Ctrl {
 	typedef TokenBoard CLASSNAME;
 public:
+	TokenBoard();
+
 	String title;        // section caption above everything
 	String source_line;  // which corpus file was actually used (self-describing run)
 
@@ -34,32 +50,22 @@ public:
 	// Word view: each entry is one word as a run of token ids.
 	void SetWords(const Vector<Vector<int>>& words_);
 
+	// Captions are custom-painted (framework text widgets — TextCtrl/
+	// RichText, and Label here too — render BLANK in this shell regardless
+	// of content, a trap already documented for the output panes).
 	virtual void Paint(Draw& w);
-	// NOTE: the real Ctrl virtual in this toolchain takes (Point, zdelta,
-	// keyflags) — an (int,int,int,dword) override matches NOTHING and silently
-	// never fires (that dead-signature bug froze every pane's wheel until
-	// found here). LeftDown/LeftDrag/LeftUp drive the visible scrollbar.
-	virtual void MouseWheel(Point p, int zdelta, dword keyflags);
-	virtual void LeftDown(Point p, dword keyflags);
-	virtual void LeftDrag(Point p, dword keyflags);
-	virtual void LeftUp(Point p, dword keyflags);
+	// Positions the splitter strip under the painted caption band.
+	virtual void Layout();
 
 private:
-	void ScrollTo(double frac);        // fraction-of-content -> scroll_y clamp
-	bool Scrollable() const { return lay_total > lay_view && lay_view > 0; }
+	Splitter split;         // horz divider between the two lists
+	ArrayCtrl vocab_list;
+	ArrayCtrl words_list;
 
-	mutable int lay_total = 0;         // Paint-recorded content height
-	mutable int lay_view = 0;          // viewport height
-	mutable int lay_row = 0;           // Paint-recorded pitch of one token row
-	                                   // (1 row = 1 token); the wheel steps a
-	                                   // fixed multiple of it per notch
-	bool sb_drag = false;
-	enum { SB_W = 14 };                // right-edge scrollbar gutter
-
-	int scroll_y = 0;
+	// Data (addresses handed to the Display objects once, in the ctor):
 	Vector<String> vocab;
-	Vector<int> counts;         // per vocab id, from idx
-	Vector<Vector<int>> words;  // move-only Vector: filled element-by-element
+	Vector<int>    counts;      // per vocab id, from idx
+	TokenVizCtx    ctx;
 };
 
 // Groups a flat token-id sequence into words by breaking at every token
