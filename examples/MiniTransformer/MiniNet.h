@@ -98,6 +98,15 @@ struct MiniTransformerNet {
 	// can tint each token by model confidence.
 	String Generate(const String& prompt, int count, double temperature,
 	                Vector<int>* hist_out = nullptr, Vector<double>* pout = nullptr);
+	// Tokenized prompt ids (space-token fallback when nothing maps) — the
+	// streaming sampler starts from here instead of repeating the preamble.
+	Vector<int> PrepareHistory(const String& prompt);
+	// One temperature-sampling step: right-aligns hist in the window, runs a
+	// forward, picks a token, appends it to hist, optionally reporting the
+	// pick probability. Leaves the full forward cache describing the sampled
+	// window, so hosts can snapshot live mid-generation. Generate() is a loop
+	// over this — identical RNG consumption order, bit-identical trajectories.
+	int SampleStep(Vector<int>& hist, double temperature, double* p_pick = nullptr);
 
 	// Inspection hooks for the GUI's live panels: a forward/backward on an
 	// explicit window without any parameter update. The caller is responsible

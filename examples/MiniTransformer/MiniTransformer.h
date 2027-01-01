@@ -156,6 +156,7 @@ struct MiniTransformerWindow : public TopWindow {
 	TokenPane output_pane;                // token-stream output (tinted chips)
 	Label status_label;
 	Button train_button, stop_button, generate_button;
+	Button pause_button, step_button;     // streaming-generation transport
 	LineEdit prompt_edit;
 
 	AttentionGrid attn_grid;
@@ -168,15 +169,16 @@ struct MiniTransformerWindow : public TopWindow {
 	// against its intact baseline.
 	Splitter side_split;              // [control column | panel grid]
 	Ctrl ctrl_col;
-	Label knob_head, learner_label, lr_label, b1_label, b2_label, deg_head, imp_head;
+	Label knob_head, learner_label, lr_label, b1_label, b2_label, speed_label, deg_head, imp_head;
 	DropList updater_dl;              // weight-update algorithm choice
 	Button reset_button;
-	SliderCtrl lr_slide, b1_slide, b2_slide;
+	SliderCtrl lr_slide, b1_slide, b2_slide, speed_slide;
 	Option opt_causal, opt_resid, opt_pos, opt_relu;
 	Option imp_gelu_opt, imp_rope_opt, imp_smooth_opt, imp_sched_opt;
 	void LrSlide();
 	void BetaSlides();
 	void UpdaterChanged();
+	void SpeedSlide();
 	void AblSlide();
 	void ImpSlide();
 	void ResetClick();
@@ -209,6 +211,9 @@ struct MiniTransformerWindow : public TopWindow {
 	void TrainClick();
 	void StopClick();
 	void GenerateClick();
+	void PauseClick();                      // pause/resume toggle mid-stream
+	void StepClick();                       // advance exactly one token (pauses)
+	void Generation();                      // streaming sampler worker
 	void Training();
 	void InspectPass();                       // must hold lock
 	void PublishSnap();                       // UI-thread refresh
@@ -235,7 +240,20 @@ struct MiniTransformerWindow : public TopWindow {
 	int snap_source = 0;
 	String snap_gen_prompt;                   // prompt behind snap_source == 1
 
-	void FillGenSnapshot(const Vector<int>& hist, const String& prompt);  // holds lock
+	// Streaming-generation state (worker-written under lock, published by
+	// PublishSnap): the chip stream collected so far, its progress, and the
+	// requested total. The speed slider writes gen_speed live so dragging it
+	// mid-stream takes effect on the very next token.
+	bool generating = false;
+	bool gen_paused = false;                  // transport pause (Resume clears)
+	int gen_step_q = 0;                       // queued manual step-next tokens
+	bool gen_mode = false;                    // which worker owns the GUI enable state
+	int gen_speed = 8;                        // tokens/s
+	String gen_prompt_req;
+	int gen_count_req = 400;
+	Vector<String> gen_chips;                 // sampled-token labels only
+	Vector<double> gen_probs;                 // their pick probabilities
+	int gen_done = 0;
 
 	static const int SNAP_WIN = MiniTransformerNet::WIN;
 };

@@ -32,8 +32,8 @@ static double MatRMS(const MiniMat& m) {
 }
 
 // One entry per pipeline stage the schematic labels; read from the forward
-// cache both GUI paths leave behind (InspectPass and FillGenSnapshot). Must
-// hold lock — reads net.* caches. Order: x0, q, k, v, att, ctx, x1, pre1, h1,
+// cache both GUI paths leave behind (InspectPass and the streaming sampler).
+// Must hold lock — reads net.* caches. Order: x0, q, k, v, att, ctx, x1, pre1, h1,
 // x2, logits, final-row max prob.
 static void FillStageStats(MiniTransformerNet& net, Vector<double>& out) {
 	const int T = MiniTransformerNet::WIN;
@@ -808,34 +808,37 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	ctrl_col.Add(b1_slide.HSizePosZ(6, 6).TopPos(128, 22));
 	ctrl_col.Add(b2_label.LeftPos(6).TopPos(154));
 	ctrl_col.Add(b2_slide.HSizePosZ(6, 6).TopPos(170, 22));
+	ctrl_col.Add(speed_label.LeftPos(6).TopPos(196));
+	ctrl_col.Add(speed_slide.HSizePosZ(6, 6).TopPos(212, 22));
 	deg_head.SetLabel("degrade (compare):");
-	ctrl_col.Add(deg_head.LeftPos(6).TopPos(196));
+	ctrl_col.Add(deg_head.LeftPos(6).TopPos(240));
 	opt_causal.SetLabel("causal mask");
 	opt_resid.SetLabel("residuals");
 	opt_pos.SetLabel("position emb.");
 	opt_relu.SetLabel("ReLU FFN");
-	ctrl_col.Add(opt_causal.LeftPos(6).TopPos(214));
-	ctrl_col.Add(opt_resid.LeftPos(6).TopPos(236));
-	ctrl_col.Add(opt_pos.LeftPos(6).TopPos(258));
-	ctrl_col.Add(opt_relu.LeftPos(6).TopPos(280));
+	ctrl_col.Add(opt_causal.LeftPos(6).TopPos(258));
+	ctrl_col.Add(opt_resid.LeftPos(6).TopPos(280));
+	ctrl_col.Add(opt_pos.LeftPos(6).TopPos(302));
+	ctrl_col.Add(opt_relu.LeftPos(6).TopPos(324));
 	imp_head.SetLabel("improve (post-transformer):");
-	ctrl_col.Add(imp_head.LeftPos(6).TopPos(302));
+	ctrl_col.Add(imp_head.LeftPos(6).TopPos(346));
 	imp_gelu_opt.SetLabel("GELU activation");
 	imp_rope_opt.SetLabel("RoPE positions");
 	imp_smooth_opt.SetLabel("label smoothing");
 	imp_sched_opt.SetLabel("lr warmup+decay");
-	ctrl_col.Add(imp_gelu_opt.LeftPos(6).TopPos(320));
-	ctrl_col.Add(imp_rope_opt.LeftPos(6).TopPos(342));
-	ctrl_col.Add(imp_smooth_opt.LeftPos(6).TopPos(364));
-	ctrl_col.Add(imp_sched_opt.LeftPos(6).TopPos(386));
+	ctrl_col.Add(imp_gelu_opt.LeftPos(6).TopPos(364));
+	ctrl_col.Add(imp_rope_opt.LeftPos(6).TopPos(386));
+	ctrl_col.Add(imp_smooth_opt.LeftPos(6).TopPos(408));
+	ctrl_col.Add(imp_sched_opt.LeftPos(6).TopPos(430));
 	reset_button.SetLabel("Reset weights");
-	ctrl_col.Add(reset_button.HSizePosZ(6, 6).TopPos(412, 26));
+	ctrl_col.Add(reset_button.HSizePosZ(6, 6).TopPos(456, 26));
 
 	// Hover tips (Ctrl::Tip feeds this build's global tooltip system)
 	updater_dl.Tip("Weight-update algorithm applied by every TrainStep. beta1 doubles as RMSProp's decay / SGD's momentum; beta2 is Adam-only.");
 	lr_slide.Tip("Learning rate: step size per update (0 – 0.05). Too high diverges, too low crawls — watch the loss curve.");
 	b1_slide.Tip("Adam: beta1, first-moment EMA (0.05 – 0.999). Same slider is RMSProp's decay and SGD+momentum's friction.");
 	b2_slide.Tip("Adam-only: beta2, second-moment EMA (0.9 – 0.9999). Grayed out for the other learners.");
+	speed_slide.Tip("Streaming generation speed in tokens per second. Low = watch the heatmap, prediction panel and output stream morph token by token while the sample grows; high = near-instant flood. Read live — dragging mid-stream affects the very next token.");
 	opt_causal.Tip("ON = causal mask: a query may attend only to past tokens. OFF leaks future tokens into training — the train loss then lies while samples stay bad.");
 	opt_resid.Tip("ON = residual connections (x0->x1 and x1->x2). OFF removes both skip paths; optimization gets much harder on this tiny net.");
 	opt_pos.Tip("ON = positional embeddings. OFF turns the model into an orderless bag of syllables — grammar collapses.");
@@ -849,6 +852,7 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	lr_slide.MinMax(0, 500);      lr_slide.SetData(100);    lr_slide <<= THISBACK(LrSlide);
 	b1_slide.MinMax(50, 999);     b1_slide.SetData(900);    b1_slide <<= THISBACK(BetaSlides);
 	b2_slide.MinMax(9000, 9999);  b2_slide.SetData(9990);   b2_slide <<= THISBACK(BetaSlides);
+	speed_slide.MinMax(1, 60);    speed_slide.SetData(8);   speed_slide <<= THISBACK(SpeedSlide);
 	updater_dl.GoBegin();         updater_dl <<= THISBACK(UpdaterChanged);
 	opt_causal.Set(1);            opt_causal <<= THISBACK(AblSlide);
 	opt_resid.Set(1);             opt_resid <<= THISBACK(AblSlide);
@@ -859,7 +863,7 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	imp_smooth_opt <<= THISBACK(ImpSlide);
 	imp_sched_opt <<= THISBACK(ImpSlide);
 	reset_button << THISBACK(ResetClick);
-	LrSlide();                    BetaSlides();             UpdaterChanged();   AblSlide();    ImpSlide();
+	LrSlide();                    BetaSlides();             UpdaterChanged();   SpeedSlide();   AblSlide();    ImpSlide();
 
 	side_split.Horz(ctrl_col, hsplit_grid);
 	side_split.SetPos(1500);               // ~15% controls column
@@ -911,16 +915,25 @@ MiniTransformerWindow::MiniTransformerWindow() {
 	Add(train_button.LeftPos(256, 70).BottomPos(20, 26));
 	Add(stop_button.LeftPos(332, 70).BottomPos(20, 26));
 	Add(generate_button.LeftPos(408, 96).BottomPos(20, 26));
+	Add(pause_button.LeftPos(510, 66).BottomPos(20, 26));
+	Add(step_button.LeftPos(582, 66).BottomPos(20, 26));
 
 	train_button.SetLabel("Train");
 	stop_button.SetLabel("Stop");
 	generate_button.SetLabel("Generate");
+	pause_button.SetLabel("Pause");
+	step_button.SetLabel("Step");
 	prompt_edit.Set(String("Alice"));
 	stop_button.Enable(false);
+	pause_button.Enable(false);            // transport wakes with a stream
+	pause_button.Tip("Pause/resume the streaming sample without losing it: the worker holds between tokens, every panel stays live, Resume continues at the slider rate.");
+	step_button.Tip("Advance exactly one token (pauses the stream first, or queues one step while paused). Each step republishes every panel — the manual way to walk the model's context window token by token. Works from idle too: starts a fresh paused session.");
 
 	train_button << THISBACK(TrainClick);
 	stop_button << THISBACK(StopClick);
 	generate_button << THISBACK(GenerateClick);
+	pause_button << THISBACK(PauseClick);
+	step_button << THISBACK(StepClick);
 }
 
 void MiniTransformerWindow::Init() {
@@ -975,6 +988,7 @@ void MiniTransformerWindow::TrainClick() {
 void MiniTransformerWindow::StopClick() {
 	lock.Enter();
 	running = false;
+	generating = false;
 	lock.Leave();
 }
 
@@ -982,6 +996,7 @@ void MiniTransformerWindow::Training() {
 	lock.Enter();
 	running = true;
 	stopped = false;
+	gen_mode = false;
 	lock.Leave();
 	PostCallback(THISBACK(GuiEnable));
 	TimeStop ts;
@@ -1107,47 +1122,88 @@ void MiniTransformerWindow::InspectPass() {
 	snap_source = 0;   // training inspect window (corpus truth available)
 }
 
-// Fills the display snapshots from the tail of a generated sequence so the
-// heatmap and prediction panel show what the sampler actually saw. Must hold
-// lock. No corpus truth exists for sampled text, so snap_target is the last
-// picked token purely as a marker, and snap_source == 1 tells PublishSnap to
-// caption accordingly.
-void MiniTransformerWindow::FillGenSnapshot(const Vector<int>& hist, const String& prompt) {
-	const int T = SNAP_WIN;
-	if (hist.GetCount() == 0)
-		return;
-	int h = min(hist.GetCount(), T);
-	Vector<int> iwin(T);
-	// Right-align the recent history exactly like Generate does; leading
-	// padded slots repeat the oldest available token.
-	int base = hist.GetCount() - h;
-	for (int t = 0; t < T; t++) {
-		int pos = t - (T - h);
-		iwin[t] = pos < 0 ? hist[base] : hist[base + pos];
-	}
-	net.ForwardWindow(iwin, net.logits);
-	// Softmax of the final row
-	double mx = -1e300, sum = 0.0;
-	for (int j = 0; j < net.V; j++)
-		mx = max(mx, net.logits(T - 1, j));
-	snap_probs.SetCount(net.V);
-	for (int j = 0; j < net.V; j++) {
-		snap_probs[j] = exp(net.logits(T - 1, j) - mx);
-		sum += snap_probs[j];
-	}
-	for (int j = 0; j < net.V; j++) {
-		snap_probs[j] /= sum;
-		net.probs(T - 1, j) = snap_probs[j];   // keep the shared cache coherent for stage stats
+// Streaming sampler worker: one SampleStep per iteration, publishing the
+// fresh forward cache after every token so the heatmap, prediction panel and
+// output stream morph while the sample grows; the pipeline map's stage stats
+// come free from the same cache. Paced by the speed slider (read live under
+// lock) unless the transport is paused; Step queues individual tokens into
+// the pause. Stop or Reset cancels via the generating flag.
+void MiniTransformerWindow::Generation() {
+	String prompt;
+	int count;
+	lock.Enter();
+	generating = true;
+	stopped = false;
+	gen_mode = true;
+	prompt = gen_prompt_req;
+	count = gen_count_req;
+	lock.Leave();
+	PostCallback(THISBACK(GuiEnable));
+
+	Vector<int> hist = net.PrepareHistory(prompt);   // move-construct from the return
+
+	TimeStop pace;
+	while (true) {
+		lock.Enter();
+		// A token runs when the stream is live and either not paused or a
+		// manual step is queued; pausing holds the worker between tokens.
+		bool run_now = generating && gen_done < count && (!gen_paused || gen_step_q > 0);
+		int spd = gen_speed;
+		int pick = -1;
+		if (run_now) {
+			double pp;
+			pick = net.SampleStep(hist, 0.75, &pp);
+			gen_done++;
+			if (gen_paused && gen_step_q > 0)
+				gen_step_q--;               // spent one queued manual step
+			gen_chips.Add(PrettyTok(net.vocab[pick]));
+			gen_probs.Add(pp);
+
+			// Snapshots straight from the cache SampleStep just filled —
+			// ForwardWindow recorded this very window into win_tok, so every
+			// panel describes exactly the context behind the newest chip.
+			const int T = SNAP_WIN;
+			snap_att.SetCount(T * T);
+			for (int i = 0; i < T * T; i++)
+				snap_att[i] = net.att.d[i];
+			snap_win.SetCount(T);
+			for (int t = 0; t < T; t++)
+				snap_win[t] = net.win_tok[t];
+			snap_probs.SetCount(net.V);
+			for (int j = 0; j < net.V; j++)
+				snap_probs[j] = net.probs(T - 1, j);
+			snap_target = pick;
+			FillStageStats(net, snap_stage);
+			snap_gen_prompt = prompt;
+			snap_source = 1;
+		}
+		lock.Leave();
+		if (!generating)
+			break;                      // cancelled — even mid-pause
+		if (!run_now) {
+			Thread::Sleep(20);          // idle-hold while paused; cancel stays responsive
+			continue;
+		}
+		PostCallback(THISBACK(PublishSnap));
+
+		// Pace to the slider rate (µs per token); manual stepping skips the
+		// pacing entirely — the user IS the clock. Polling Sleep keeps cancel
+		// latency around 1ms whatever the speed.
+		if (!gen_paused) {
+			int iv = 1000000 / max(1, spd);
+			pace.Reset();
+			while (pace.Elapsed() < iv && generating)
+				Thread::Sleep(1);
+		}
 	}
 
-	snap_att.SetCount(T * T);
-	for (int i = 0; i < T * T; i++)
-		snap_att[i] = net.att.d[i];
-	VCopy(snap_win, iwin);
-	snap_target = hist.GetCount() ? hist[hist.GetCount() - 1] : -1;
-	FillStageStats(net, snap_stage);
-	snap_gen_prompt = prompt;
-	snap_source = 1;
+	lock.Enter();
+	generating = false;
+	stopped = true;
+	lock.Leave();
+	PostCallback(THISBACK(GuiReenable));
+	PostCallback(THISBACK(PublishSnap));
+	PostCallback(THISBACK(RefreshStatus));
 }
 
 void MiniTransformerWindow::PageChanged() {
@@ -1235,6 +1291,10 @@ void MiniTransformerWindow::PublishSnap() {
 	Vector<int> win;
 	int target, source;
 	String gen_prompt;
+	Vector<String> gchips;
+	Vector<double> gprobs;
+	int gdone = 0, gtotal = 0;
+	bool gpaused;
 	lock.Enter();
 	VCopy(att, snap_att);
 	VCopy(win, snap_win);
@@ -1244,6 +1304,11 @@ void MiniTransformerWindow::PublishSnap() {
 	target = snap_target;
 	source = snap_source;
 	gen_prompt = snap_gen_prompt;
+	VCopy(gchips, gen_chips);
+	VCopy(gprobs, gen_probs);
+	gdone = gen_done;
+	gtotal = gen_count_req;
+	gpaused = gen_paused;
 	Vector<double> hist_tail;
 	for (int i = loss_pub; i < loss_hist.GetCount(); i++)
 		hist_tail.Add(loss_hist[i]);
@@ -1306,6 +1371,18 @@ void MiniTransformerWindow::PublishSnap() {
 			    + "\"  |  corpus continues \"" + tokname(target) + "\"";
 		}
 		next_dist.Set(names, vals, hi, cap, keep ? vals[0] : 1.0);
+	}
+
+	// Streaming-generation output pane: the chip stream collected so far,
+	// tinted by pick probability, with a live progress caption. Shown while
+	// and after a sample (source == 1); the Init-time vocabulary listing
+	// stays until the first generated token lands.
+	if (source == 1 && !gchips.IsEmpty()) {
+		Vector<String> onotes;
+		onotes.Add(String("streaming \"") + gen_prompt + "\" — " + IntStr(gdone) + "/" + IntStr(gtotal)
+		         + (gpaused ? " tokens, PAUSED (Step walks one at a time)" : " tokens")
+		         + " (tint = pick probability; '_' = space); wheel scrolls");
+		output_pane.Set(onotes, gchips, gprobs);
 	}
 
 	// Pipeline schematic: same numbers as the bar panel, arranged as the
@@ -1385,6 +1462,14 @@ void MiniTransformerWindow::BetaSlides() {
 	b2_label.SetLabel(p2 + FN(b2, 4));
 }
 
+void MiniTransformerWindow::SpeedSlide() {
+	int s = (int)(double)speed_slide.GetData();
+	lock.Enter();
+	gen_speed = s;
+	lock.Leave();
+	speed_label.SetLabel("speed: " + IntStr(s) + " tokens/s");
+}
+
 void MiniTransformerWindow::UpdaterChanged() {
 	int idx = updater_dl.GetIndex();
 	if (idx < 0)
@@ -1408,7 +1493,10 @@ void MiniTransformerWindow::UpdaterChanged() {
 void MiniTransformerWindow::ResetClick() {
 	lock.Enter();
 	running = false;
-	while (!stopped) {           // poll until the Training loop has exited
+	generating = false;         // cancels a streaming generation too
+	gen_paused = false;
+	gen_step_q = 0;
+	while (!stopped) {           // poll until the worker loop has exited
 		lock.Leave();
 		Thread::Sleep(5);
 		lock.Enter();
@@ -1447,11 +1535,16 @@ void MiniTransformerWindow::ImpSlide() {
 
 void MiniTransformerWindow::RefreshStatus() {
 	double loss;
-	bool stp;
+	bool stp, gen, gpause;
+	int gd, gt;
 	bool ac, ar, ap, al, ig, ir, il, is;
 	lock.Enter();
 	loss = net.last_loss;
 	stp = stopped;
+	gen = generating;
+	gpause = gen_paused;
+	gd = gen_done;
+	gt = gen_count_req;
 	ac = net.abl_causal_mask;
 	ar = net.abl_residual;
 	ap = net.abl_pos_enc;
@@ -1461,8 +1554,14 @@ void MiniTransformerWindow::RefreshStatus() {
 	il = net.imp_label_smooth;
 	is = net.imp_lr_schedule;
 	lock.Leave();
-	String msg = "loss " + FN(loss, 4) + "   steps " + IntStr(loss_hist.GetCount())
-	           + (stp ? "   [idle]" : "");
+	// Stepped tag building, not a nested ternary: String vs const char*
+	// branch types make the conditional expression ambiguous here.
+	String tag;
+	if (gen)
+		tag = "   [sampling " + IntStr(gd) + "/" + IntStr(gt) + (gpause ? " — paused]" : "]");
+	else if (stp)
+		tag = "   [idle]";
+	String msg = "loss " + FN(loss, 4) + "   steps " + IntStr(loss_hist.GetCount()) + tag;
 	String deg;
 	if (!ac) deg += " no-causal-mask";
 	if (!ar) deg += " no-residuals";
@@ -1484,36 +1583,72 @@ void MiniTransformerWindow::GuiEnable() {
 	train_button.Enable(false);
 	stop_button.Enable(true);
 	generate_button.Enable(false);
+	// Transport belongs to the generation worker only; during training the
+	// Step button stays dark too (nothing to step through yet).
+	pause_button.Enable(gen_mode);
+	step_button.Enable(gen_mode);
 }
 
 void MiniTransformerWindow::GuiReenable() {
 	train_button.Enable(true);
 	stop_button.Enable(false);
 	generate_button.Enable(true);
+	pause_button.Enable(false);
+	pause_button.SetLabel("Pause");
+	step_button.Enable(true);              // idle Step starts a manual session
 }
 
 void MiniTransformerWindow::GenerateClick() {
-	String prompt = prompt_edit.Get();
-	Vector<int> hist;
-	Vector<double> sprob;
+	if (running || generating)
+		return;
 	lock.Enter();
-	net.Generate(prompt, 400, 0.75, &hist, &sprob);
-	FillGenSnapshot(hist, prompt);
+	gen_prompt_req = prompt_edit.Get();
+	gen_count_req = 400;
+	gen_chips.Clear();
+	gen_probs.Clear();
+	gen_done = 0;
+	gen_paused = false;
+	gen_step_q = 0;
 	lock.Leave();
-	// Sampled ids are the tail of the history that Generate appended after
-	// the prompt tokens (probabilities align 1:1 with those samples).
-	int sc = sprob.GetCount();
-	Vector<String> otoks;
-	Vector<double> otp;
-	for (int i = hist.GetCount() - sc; i < hist.GetCount(); i++) {
-		otoks.Add(PrettyTok(net.vocab[hist[i]]));
-		otp.Add(sprob[i - (hist.GetCount() - sc)]);
+	Thread::Start(THISBACK(Generation));
+}
+
+void MiniTransformerWindow::PauseClick() {
+	lock.Enter();
+	if (!generating) {
+		lock.Leave();
+		return;
 	}
-	Vector<String> onotes;
-	onotes.Add(String("sampled ") + IntStr(sc) + " tokens from \"" + prompt
-	          + "\" (temperature 0.75) — tint = sampling probability; '_' = space token");
-	onotes.Add("relative to the likeliest token in this sample; mouse wheel scrolls.");
-	output_pane.Set(onotes, otoks, otp);
-	// The snapshots changed under Generate — push them to the widgets.
-	PostCallback(THISBACK(PublishSnap));
+	gen_paused = !gen_paused;
+	bool p = gen_paused;
+	lock.Leave();
+	pause_button.SetLabel(p ? "Resume" : "Pause");
+	PostCallback(THISBACK(RefreshStatus));
+}
+
+void MiniTransformerWindow::StepClick() {
+	lock.Enter();
+	if (!generating) {
+		// Idle Step starts a fresh session held in manual mode
+		if (running) {
+			lock.Leave();
+			return;
+		}
+		gen_prompt_req = prompt_edit.Get();
+		gen_count_req = 400;
+		gen_chips.Clear();
+		gen_probs.Clear();
+		gen_done = 0;
+		gen_paused = true;
+		gen_step_q = 0;
+		lock.Leave();
+		pause_button.SetLabel("Resume");
+		Thread::Start(THISBACK(Generation));
+		return;
+	}
+	gen_paused = true;               // stepping implies holding the stream
+	gen_step_q++;
+	lock.Leave();
+	pause_button.SetLabel("Resume");
+	PostCallback(THISBACK(RefreshStatus));
 }

@@ -624,62 +624,72 @@ double MiniTransformerNet::TrainStep(int start) {
 	return last_loss;
 }
 
-String MiniTransformerNet::Generate(const String& prompt, int count, double temperature, Vector<int>* hist_out, Vector<double>* pout) {
-	const int T = WIN;
+Vector<int> MiniTransformerNet::PrepareHistory(const String& prompt) {
 	Vector<int> hist;
-	{
-		// The prompt goes through the same tokenizer as the corpus so
-		// multi-char syllable tokens map correctly; unknown tokens are
-		// dropped, and an empty history falls back to the space token.
-		Vector<String> ptok;
-		Vector<int> pidx;
-		TokenizeToyCorpus(prompt, ptok, pidx);
-		for (int i = 0; i < ptok.GetCount(); i++) {
-			int id = FindToken(vocab, ptok[i]);
-			if (id >= 0)
-				hist.Add(id);
-		}
+	// The prompt goes through the same tokenizer as the corpus so
+	// multi-char syllable tokens map correctly; unknown tokens are
+	// dropped, and an empty history falls back to the space token.
+	Vector<String> ptok;
+	Vector<int> pidx;
+	TokenizeToyCorpus(prompt, ptok, pidx);
+	for (int i = 0; i < ptok.GetCount(); i++) {
+		int id = FindToken(vocab, ptok[i]);
+		if (id >= 0)
+			hist.Add(id);
 	}
 	if (hist.GetCount() == 0) {
 		int sp = FindToken(vocab, " ");
 		hist.Add(sp >= 0 ? sp : 0);
 	}
+	return hist;
+}
 
+int MiniTransformerNet::SampleStep(Vector<int>& hist, double temperature, double* p_pick) {
+	const int T = WIN;
+	int h = min(hist.GetCount(), T);
+	Vector<int> win(T);
+	// Right-align the recent history in the window; leading padded slots
+	// repeat the oldest available token so positional rows stay in range.
+	int base = hist.GetCount() - h;
+	for (int t = 0; t < T; t++) {
+		int pos = t - (T - h);
+		win[t] = pos < 0 ? hist[base] : hist[base + pos];
+	}
+
+	ForwardWindow(win, logits);
+	RowSoftmax(logits, T - 1, probs);
+
+	// Temperature sampling over the vocabulary
+	double mx = -1e300;
+	for (int j = 0; j < V; j++)
+		mx = max(mx, logits(T - 1, j));
+	double sum = 0.0;
+	Vector<double> cand(V);
+	for (int j = 0; j < V; j++) {
+		cand[j] = exp((logits(T - 1, j) - mx) / max(temperature, 1e-6));
+		sum += cand[j];
+	}
+	double r = Randomf() * sum;
+	int pick = V - 1;
+	for (int j = 0; j < V; j++) {
+		r -= cand[j];
+		if (r <= 0.0) { pick = j; break; }
+	}
+	hist.Add(pick);
+	if (p_pick)
+		*p_pick = sum > 0.0 ? cand[pick] / sum : 0.0;
+	return pick;
+}
+
+String MiniTransformerNet::Generate(const String& prompt, int count, double temperature, Vector<int>* hist_out, Vector<double>* pout) {
+	Vector<int> hist = PrepareHistory(prompt);
 	String out;
 	for (int n = 0; n < count; n++) {
-		int h = min(hist.GetCount(), T);
-		Vector<int> win(T);
-		// Right-align the recent history in the window; leading padded slots
-		// repeat the oldest available token so positional rows stay in range.
-		int base = hist.GetCount() - h;
-		for (int t = 0; t < T; t++) {
-			int pos = t - (T - h);
-			win[t] = pos < 0 ? hist[base] : hist[base + pos];
-		}
-
-		ForwardWindow(win, logits);
-		RowSoftmax(logits, T - 1, probs);
-
-		// Temperature sampling over the vocabulary
-		double mx = -1e300;
-		for (int j = 0; j < V; j++)
-			mx = max(mx, logits(T - 1, j));
-		double sum = 0.0;
-		Vector<double> cand(V);
-		for (int j = 0; j < V; j++) {
-			cand[j] = exp((logits(T - 1, j) - mx) / max(temperature, 1e-6));
-			sum += cand[j];
-		}
-		double r = Randomf() * sum;
-		int pick = V - 1;
-		for (int j = 0; j < V; j++) {
-			r -= cand[j];
-			if (r <= 0.0) { pick = j; break; }
-		}
-		hist.Add(pick);
+		double pp;
+		int pick = SampleStep(hist, temperature, &pp);
 		out += vocab[pick];
 		if (pout)
-			pout->Add(sum > 0.0 ? cand[pick] / sum : 0.0);
+			pout->Add(pp);
 	}
 	if (hist_out) {
 		// Vector is move-only in this toolchain (copy assignment deleted)
