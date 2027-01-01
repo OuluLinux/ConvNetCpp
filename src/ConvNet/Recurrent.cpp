@@ -487,26 +487,28 @@ void RecurrentBase::BackwardCopy() {
 
 
 
+// NOTE: no Get(input2) here — AddConstant nodes never set a second input
+// (GraphTree::AddConstant wires input1 only), and MatPool::Get(-1) panics.
+// The stray lookup made every MODE_HIGHWAY forward/backward die with
+// "Invalid MatId"; ForwardMulConst shows the intended single-input pattern.
 MatId RecurrentBase::ForwardAddConst() {
 	MatPool& ses = *pool;
 	Mat& input1 = ses.Get(this->input1);
-	Mat& input2 = ses.Get(this->input2);
 	Mat& output = ses.Get(this->output);
-	
+
 	output.Init(input1.GetWidth(), input1.GetHeight(), 0.0);
 	for (int i = 0; i < input1.GetLength(); i++) {
 		output.Set(i, input1.Get(i) + d);
 	}
-	
+
 	return this->output;
 }
 
 void RecurrentBase::BackwardAddConst() {
 	MatPool& ses = *pool;
 	Mat& input1 = ses.Get(this->input1);
-	Mat& input2 = ses.Get(this->input2);
 	Mat& output = ses.Get(this->output);
-	
+
 	for (int i = 0; i < input1.GetLength(); i++) {
 		input1.AddGradient(i, output.GetGradient(i));
 	}

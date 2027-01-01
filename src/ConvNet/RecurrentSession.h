@@ -4,6 +4,7 @@
 #include "Recurrent.h"
 #include "TransformerLayers.h"
 #include "GptLayers.h"
+#include <functional>
 
 namespace ConvNet {
 
@@ -102,7 +103,44 @@ public:
 	
 	// Getter for mode
 	int GetMode() const { return mode; }
-	
+
+	// --- Introspection + streaming-generation support (CharGen2 era demo) ---
+	// Purely additive: the existing Learn/Predict paths are not touched.
+
+	int GetLetterSize() const { return letter_size; }
+	int GetHiddenLayerCount() const { return hidden_sizes.GetCount(); }
+	int GetHiddenLayerSize(int d) const { ASSERT(d >= 0 && d < hidden_sizes.GetCount()); return hidden_sizes[d]; }
+
+	// Trainable parameter total over the active model structures only
+	// (pool placeholder/gravity mats from ResetPrevs are deliberately excluded).
+	int ParamCount() const;
+
+	// Live activation snapshot: hidden layer d at timestep t, i.e. the state after
+	// graphs[t] consumed token t. Valid once that timestep has been forwarded.
+	bool CopyHidden(int t, int d, Vector<double>& out) const;
+
+	// Most recent softmax distribution computed inside the engine.
+	void CopyProbabilities(Vector<double>& out) const;
+
+	double GetRatioClipped() const { return ratio_clipped; }
+
+	// Optional per-step distribution hook fired inside Learn right after each step's
+	// Softmax. Left null in every existing consumer -> zero behavioral change.
+	void SetProbsHook(std::function<void(const double*, int)> hook) { probs_hook = hook; }
+
+	// One-step-at-a-time generation mirroring Predict(samplei=true)'s math exactly
+	// (same op order, same single RNG draw per step -> bit-identical trajectories
+	// under an identical seed). Returns the sampled/argmax id, or <= 0 on END/cap.
+	void PrepareGeneration(const Vector<int>* seed = nullptr);
+	int  GenerationStep(double temperature, bool samplei, Vector<double>* probs_out = nullptr);
+	const Vector<int>& GetGeneratedSequence() const { return gen_sequence; }
+
+private:
+	std::function<void(const double*, int)> probs_hook;
+	Vector<double> hook_tmp;
+	Vector<int> gen_sequence;
+	int gen_step = 0;
+
 };
 
 }

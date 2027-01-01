@@ -476,6 +476,13 @@ void RecurrentSession::Learn(const Vector<int>& input_sequence) {
 		Mat& logprobs_mat = Get(logprobs);
 		Softmax(logprobs_mat, probs); // compute the softmax probabilities
 
+		if (probs_hook) {
+			hook_tmp.SetCount(probs.GetLength());
+			for(int k = 0; k < hook_tmp.GetCount(); k++)
+				hook_tmp[k] = probs.Get(k);
+			probs_hook(&hook_tmp[0], probs.GetLength());
+		}
+
 		double p = probs.Get(ix_target);
 		log2ppl += -log2(p); // accumulate base 2 log prob and do smoothing
 		cost += -log(p);
@@ -823,5 +830,131 @@ void RecurrentSession::Serialize(Stream& s) {
 			}
 		}
 	}
+}
+
+// --- Introspection + streaming-generation support (CharGen2 era demo) ---
+
+int RecurrentSession::ParamCount() const {
+	int total = 0;
+	auto add = [&](const MatId& id) {
+		if (id.value >= 0 && id.value < mats.GetCount())
+			total += mats[id.value].GetLength();
+	};
+	add(Wil);
+	add(Whd);
+	add(bd);
+	for(int d = 0; d < hidden_sizes.GetCount(); d++) {
+		switch (mode) {
+			case MODE_RNN:
+				add(rnn_model[d].Wxh); add(rnn_model[d].Whh); add(rnn_model[d].bhh);
+				break;
+			case MODE_LSTM: {
+				const LSTMModel& m = lstm_model[d];
+				add(m.Wix); add(m.Wih); add(m.bi);
+				add(m.Wfx); add(m.Wfh); add(m.bf);
+				add(m.Wox); add(m.Woh); add(m.bo);
+				add(m.Wcx); add(m.Wch); add(m.bc);
+				break;
+			}
+			case MODE_HIGHWAY:
+				add(hw_model[d].noise_h[0]); add(hw_model[d].noise_h[1]);
+				if (d == 0) { add(noise_i[0]); add(noise_i[1]); }
+				break;
+			default:
+				break;
+		}
+	}
+	return total;
+}
+
+bool RecurrentSession::CopyHidden(int t, int d, Vector<double>& out) const {
+	if (t < 0 || t + 1 > max_graphs)
+		return false;
+	if (d < 0 || d >= hidden_sizes.GetCount())
+		return false;
+	const Vector<MatId>& nexts = hidden_prevs[t+1];
+	if (d >= nexts.GetCount())
+		return false;
+	MatId id = nexts[d];
+	if (id.value < 0)
+		return false;
+	const Mat& m = mats[id.value];
+	out.SetCount(m.GetLength());
+	for(int i = 0; i < out.GetCount(); i++)
+		out[i] = m.Get(i);
+	return true;
+}
+
+void RecurrentSession::CopyProbabilities(Vector<double>& out) const {
+	out.SetCount(probs.GetLength());
+	for(int i = 0; i < out.GetCount(); i++)
+		out[i] = probs.Get(i);
+}
+
+void RecurrentSession::PrepareGeneration(const Vector<int>* seed) {
+	gen_sequence.Clear();
+	index_sequence[0] = 0;
+	for(int i = 1; i < index_sequence.GetCount(); i++)
+		index_sequence[i] = -1; // for debugging, mirrors Predict
+	int begin_write = 0;
+	if (seed) {
+		begin_write = min(seed->GetCount(), max_graphs - 1);
+		for(int i = 0; i < begin_write; i++)
+			index_sequence[i+1] = (*seed)[i];
+	}
+	ResetPrevs();
+	// Mirror Predict's prefix feeding: forward every prefix timestep so the
+	// hidden state consumes the seed (no RNG is drawn during these steps).
+	for(int i = 0; i < begin_write; i++) {
+		Array<GraphTree>& list = graphs[i];
+		if (list.GetCount() == 0)
+			break;
+		for(int j = 0; j < list.GetCount(); j++)
+			list[j].Forward();
+	}
+	gen_step = begin_write; // sampling resumes exactly where Predict's prefix feeding ends
+}
+
+int RecurrentSession::GenerationStep(double temperature, bool samplei, Vector<double>* probs_out) {
+	if (mode == MODE_TRANSFORMER || mode == MODE_GPT)
+		return -1; // these generators are not implemented in the GraphTree architecture
+	if (gen_step >= max_graphs)
+		return -1;
+
+	int i = gen_step;
+	Array<GraphTree>& list = graphs[i];
+	if (list.GetCount() == 0)
+		return -1;
+
+	for(int j = 0; j < list.GetCount(); j++) {
+		list[j].Forward();
+	}
+
+	MatId logprobs = list.Top().Top().output;
+	Mat& logprobs_mat = Get(logprobs);
+
+	if (temperature != 1.0 && samplei) {
+		for (int q = 0; q < logprobs_mat.GetLength(); q++) {
+			logprobs_mat.Set(q, logprobs_mat.Get(q) / temperature);
+		}
+	}
+
+	Softmax(logprobs_mat, probs);
+
+	if (probs_out) {
+		probs_out->SetCount(probs.GetLength());
+		for(int k = 0; k < probs.GetLength(); k++)
+			(*probs_out)[k] = probs.Get(k);
+	}
+
+	int ix = samplei ? probs.GetSampledColumn() : probs.GetMaxColumn();
+
+	if (ix == 0) return 0;          // END token, mirrors Predict's break
+	if (i + 1 >= max_graphs) return 0; // hard cap, mirrors Predict's break
+
+	index_sequence[i+1] = ix;
+	gen_sequence.Add(ix);
+	gen_step = i + 1;
+	return ix;
 }
 }
