@@ -51,8 +51,8 @@ private:
 	mutable int lay_total = 0;         // Paint-recorded content height
 	mutable int lay_view = 0;          // viewport height
 	mutable int lay_row = 0;           // Paint-recorded pitch of one token row
-	                                   // (1 row = 1 token); the wheel steps in
-	                                   // whole rows, never raw pixels
+	                                   // (1 row = 1 token); the wheel steps a
+	                                   // fixed multiple of it per notch
 	bool sb_drag = false;
 	enum { SB_W = 14 };                // right-edge scrollbar gutter
 

@@ -76,14 +76,15 @@ void GroupWords(const Vector<int>& idx, const Vector<String>& vocab,
 	}
 }
 
-// Real-Ctrl-signature wheel handler (see header note). One row = one token:
-// the step is whole rows of the Paint-recorded pitch (X11 zdelta arrives as
-// ±120 per notch — raw-value-as-pixels would teleport the view in one flick).
+// Real-Ctrl-signature wheel handler (see header note). Rows are tokens: the
+// step is a fixed multiple of the Paint-recorded token-row pitch — at least
+// 3 rows per notch so one flick reads as a page-ish move, not a crawl (X11
+// zdelta arrives as ±120 per notch; raw-value-as-pixels would teleport).
 void TokenBoard::MouseWheel(Point p, int zdelta, dword keyflags) {
 	if (!Scrollable())
 		return;
 	int notch = (zdelta > 0) ? 1 : (zdelta < 0) ? -1 : 0;
-	int step = max(lay_row, 1);        // one token row (pixels) per notch
+	int step = max(lay_row, 1) * 3;    // >= 3 token rows per notch
 	scroll_y -= notch * step;
 	int range = lay_total - lay_view;
 	if (scroll_y < 0)
