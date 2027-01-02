@@ -945,12 +945,16 @@ CharGen2Window::CharGen2Window() {
 	reset_tokens_button.SetLabel("Reset tokens");
 	ctrl_col.Add(reset_tokens_button.HSizePosZ(6, 6).TopPos(292, 26));
 
-	// Era order (paper years in the labels): tanh-RNN -> LSTM -> GRU -> Highway(RHN) -> ReLU char-RNN.
-	model_list.Add("RNN·tanh (1986)").Add("LSTM (1997)").Add("GRU (2014)").Add("Highway (2016)").Add("RNN·relu");
+	// Era order (paper years in the labels): tanh-RNN -> LSTM -> GRU -> Highway(RHN).
+	// The Karpathy-style ReLU char-RNN entry is deliberately NOT offered (user
+	// decision 2027-01-02): ungated recurrence × the wide syllable softmax makes
+	// it diverge early and park sampling on the END sentinel — it reads broken.
+	// MODE_RNN still exists in the engine and keeps its self-test smoke.
+	model_list.Add("RNN·tanh (1986)").Add("LSTM (1997)").Add("GRU (2014)").Add("Highway (2016)");
 	model_list.SetIndex(1);                 // LSTM default (CharGen v1's startup preset)
 	model_list.GoBegin();
 	model_list <<= THISBACK(ModelChange);
-	model_list.Tip("Recurrent architecture family in paper-year order. RNN·tanh (1986): the backprop-era cell — plain recurrence through tanh (Rumelhart, Hinton & Williams 1986; Elman's context form 1990); its bounded derivative is why it tolerates gradient clipping where the ReLU variant saturates. LSTM (1997): forget/input/output/write gates plus a separate cell state (Hochreiter & Schmidhuber). GRU (2014): update/reset gates sharing one carrier (Cho et al., EMNLP 2014). Highway (2016): t-gated carry, Recurrent Highway Networks (Zilly, Srivastava, Koutnik & Schmidhuber). RNN·relu: the modern char-RNN lineage (Karpathy-style, 2015 era) — no gate bounds its recurrent growth, so it saturates and needs clipval 1.0. Switching rebuilds the engine session from scratch — weights do not carry across families. The transformer/gpt modes of the v1 engine are deliberately absent here: they are unimplemented stubs.");
+	model_list.Tip("Recurrent architecture family in paper-year order. RNN·tanh (1986): the backprop-era cell — plain recurrence through tanh (Rumelhart, Hinton & Williams 1986; Elman's context form 1990); its bounded derivative is why it tolerates gradient clipping where a ReLU variant would saturate. LSTM (1997): forget/input/output/write gates plus a separate cell state (Hochreiter & Schmidhuber). GRU (2014): update/reset gates sharing one carrier (Cho et al., EMNLP 2014). Highway (2016): t-gated carry, Recurrent Highway Networks (Zilly, Srivastava, Koutnik & Schmidhuber). The modern unconstrained ReLU char-RNN (Karpathy-style, 2015 era) is deliberately absent: on this toy it saturates into winner-take-all softmax and ends samples instantly. Switching rebuilds the engine session from scratch — weights do not carry across families. The transformer/gpt modes of the v1 engine are deliberately absent here: they are unimplemented stubs.");
 
 	lr_slide.MinMax(0, 500);      lr_slide.SetData(100);   lr_slide <<= THISBACK(LrSlide);
 	lr_slide.Tip("Learning rate for the engine's built-in RMSProp (decay 0.999, clip 5.0, weight decay 1e-6). Too high diverges, too low crawls.");
@@ -1085,9 +1089,10 @@ void CharGen2Window::Init() {
 	FillTokBoard();
 
 	// Startup architecture: dropdown default (LSTM), overridable via
-	// CHARGEN2_MODEL=tanh_rnn|lstm|gru|highway|rnn for deterministic
+	// CHARGEN2_MODEL=tanh_rnn|lstm|gru|highway for deterministic
 	// runs/screenshots (same spirit as MINITRANSFORMER_DEMO_STEPS/_TAB).
-	// "rnn" keeps its legacy meaning (the ReLU char-RNN entry, now idx 4).
+	// The retired "rnn" key (ReLU char-RNN) is no longer mapped — it falls
+	// back to the default.
 	int start_idx = 1;
 	const char* menv = getenv("CHARGEN2_MODEL");
 	if (menv) {
@@ -1096,7 +1101,6 @@ void CharGen2Window::Init() {
 		else if (ms == "lstm")     start_idx = 1;
 		else if (ms == "gru")      start_idx = 2;
 		else if (ms == "highway")  start_idx = 3;
-		else if (ms == "rnn")      start_idx = 4;
 	}
 	model_list.SetIndex(start_idx);   // ensure ModelChange sees a real transition later
 	ui_model = -1;
@@ -1171,13 +1175,12 @@ void CharGen2Window::BuildSession() {
 	if (idx < 0 || idx >= 5)
 		return;
 	String gen = kModelGens[idx];
-	// Plain ReLU-RNN saturates into softmax winner-take-all (p->0 on some
-	// targets => ppl inf lockup) under per-element clipping of +-5: its
-	// hidden state self-recurs without any gate to bound it. Empirically
-	// clipval 1.0 keeps it finite and fast-converging. The tanh cell is
-	// bounded-derivative like the gated families and is stable at 5.0 too.
-	// Mirrors CharGen v1's tighter transformer-mode clips.
-	String clip = idx == 4 ? "1.0" : "5.0";
+	// All four exposed families carry bounded/gated recurrence and are stable
+	// at clipval 5.0. (The retired ReLU entry needed 1.0 — plain ReLU
+	// self-recursion saturates into winner-take-all softmax under +-5
+	// per-element clipping; it is gone from the UI, user decision
+	// 2027-01-02.)
+	String clip = "5.0";
 	String js_str = String("{\n")
 	              + "\t\"generator\":\"" + gen + "\",\n"
 	              + "\t\"hidden_sizes\":[20,20],\n"
