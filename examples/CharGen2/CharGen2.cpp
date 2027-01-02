@@ -123,6 +123,23 @@ static String PctStr(double p) {
 	return FN(p, 7) + "%";
 }
 
+// Compact perplexity display. Plain decimals in the sane range; outside it
+// (an early ReLU-cell transient on a wide syllable vocab can spike log-loss
+// past 1e+40 before the net adapts) switch to scientific form instead of
+// flooding status lines and curve captions with hundreds of raw digits.
+// Locale-proof: plain-double scaling plus the integer-arithmetic FN().
+static String PplStr(double v) {
+	if (!(v >= 0.0))                 // NaN or negative
+		return "?";
+	if (v < 1e-3)
+		return "0.000";
+	if (v < 1e5)
+		return FN(v, 3);
+	double e = 0.0;                  // scale down to a single-digit mantissa
+	while (v >= 10.0) { v /= 10.0; e += 1.0; }
+	return FN(v, 3) + "e" + IntStr((int)e);
+}
+
 // ---------------------------------------------------------------------------
 // Toy-family corpus loader (identical lookup order to MiniTransformer et al.)
 // ---------------------------------------------------------------------------
@@ -725,7 +742,9 @@ void LossCurve::Paint(Draw& d) {
 		double v = ymin + (ymax - ymin) * g / 4.0;
 		int gy = t + ph - (int)((v - ymin) / (ymax - ymin) * ph);
 		d.DrawLine(l, gy, l + pw, gy, 1, Color(228, 228, 232));
-		d.DrawText(2, gy - 5, FN(v, 2), fnt, Gray());
+		// Compact axis labels: a raw ReLU transient can put the scale at
+		// 1e+290, where plain decimals overflow the whole gutter.
+		d.DrawText(2, gy - 5, PplStr(v), fnt, Gray());
 	}
 	// NOTE: DrawLine's 5th parameter is the WIDTH, color is the 6th.
 	Point last(-1, -1);
@@ -743,7 +762,7 @@ void LossCurve::Paint(Draw& d) {
 	}
 	if (last.x >= 0)
 		d.DrawLine(last.x, last.y, l + pw, last.y, 1, DkBlue());
-	String cur = "ppl " + FN(pts.GetCount() ? pts[pts.GetCount() - 1] : 0.0, 3)
+	String cur = "ppl " + PplStr(pts.GetCount() ? pts[pts.GetCount() - 1] : 0.0)
 	           + "  (" + IntStr(pts.GetCount()) + " examples)";
 	d.DrawText(l + 4, t + 2, cur, fnt, Red());
 	FrameBox(d, sz);
@@ -883,15 +902,22 @@ CharGen2Window::CharGen2Window() {
 	loss_curve.title = "perplexity (bucket mean)";
 
 	// Layout: left column = schematic over hidden grid; right side splits
-	// vertically: perplexity curve on top, prediction bars over output pane.
+	// vertically: perplexity curve on top, then prediction bars beside the
+	// output token pane (AttentionBands' bottom-row grammar). The pane was
+	// previously never Added to any splitter — Set() kept filling an orphaned
+	// control, so generation output rendered nowhere.
 	vleft_col.Vert(schematic, hidden_grid);
 	hsplit_grid.Horz(vleft_col, vsplit_bot);
-	vsplit_bot.Vert(loss_curve, next_dist);
+	hsplit_out.Horz(next_dist, output_pane);
+	vsplit_bot.Vert(loss_curve, hsplit_out);
+	hsplit_out.SetPos(6000);                // prediction 60% | output 40%
+	hsplit_out.SetMinPixels(200, 180);
+	vsplit_bot.SetPos(3500);
 	hsplit_grid.SetPos(5200);               // 52% left-column width
 	hsplit_grid.SetMinPixels(0, 360);
 	vleft_col.SetPos(1800);                 // schematic strip ~18% of the column
 	vleft_col.SetMinPixels(90, 0);
-	vsplit_bot.SetPos(3500);
+	output_pane.Tip("Token stream: every sampled token as its own chip, background-tinted by its sampling probability (darkest = most confident pick); '_' marks spaces. Wheel-scrolls; prose notes wrap above the stream.");
 	next_dist.Tip("Top candidates for the character that follows the highlighted context, with the ground-truth character marked in green when known.");
 	hidden_grid.Tip("One row per timestep of the most recent pass: the recurrent state after each consumed character, concatenated across depth layers (block boundary = heavier rule). Warm = positive activation, cool = negative. Rows older than the pane scroll off.");
 	schematic.Tip("Dataflow of one step: characters pluck embedding rows, each recurrent block mixes input with its own previous state (the loop arrow), the decoder projects to vocabulary logits, softmax turns them into next-character probabilities. Switch models in the control column to redraw the internals.");
@@ -1112,8 +1138,16 @@ void CharGen2Window::Init() {
 		}
 	}
 	demo_step_limit = demo_steps;
+	// CHARGEN2_AUTOGEN=1: after a capped training run (--train=N / env), stream
+	// one generation automatically — deterministic end-to-end runs/screenshots.
+	const char* ag = getenv("CHARGEN2_AUTOGEN");
+	auto_gen = ag && ag[0] && ag[0] == '1';
 	if (start_train)
 		TrainClick();
+}
+
+void CharGen2Window::AutoGen() {
+	GenerateClick();
 }
 
 // Dropdown order is era-chronological; the single source of truth for
@@ -1265,7 +1299,13 @@ void CharGen2Window::FCopyHiddenRows(int r0, int r_end, const Vector<int>& consu
 // reads as "the model is dead" and starves the hidden-grid panel of rows.
 // Tolerate early END picks for the first few characters of a stream instead
 // of ending the sample there.
-static const int GEN_END_TOLERANCE = 6;   // max ignored END picks per stream
+static const int GEN_END_TOLERANCE = 6;    // max ignored END picks mid-stream
+// ...but a stream that has emitted NOTHING yet gets a much larger budget:
+// while a saturated cell parks its mass on the END sentinel, the small
+// tolerance kills the sample at zero chips and the output pane stays blank
+// (the "no token visualizer" look), even though the engine is merely
+// wandering. Any real pick resets the counter to GEN_END_TOLERANCE again.
+static const int GEN_EMPTY_BUDGET = 96;    // ignored END picks before the first chip
 
 // Untrained-preview fill: a short free-run over the fresh engine gives
 // every panel honest pre-training content without touching any weights.
@@ -1451,6 +1491,7 @@ void CharGen2Window::Training() {
 	PostCallback(THISBACK(GuiEnable));
 	TimeStop ts;
 	int iter = 0;
+	bool hit_limit = false;
 	int demo_steps = demo_step_limit;   // Init resolved env/CLI once; worker just reads it
 
 	while (true) {
@@ -1519,6 +1560,7 @@ void CharGen2Window::Training() {
 			PostCallback(THISBACK(PublishSnap));
 		if (demo_steps > 0 && iter >= demo_steps) {
 			running = false;
+			hit_limit = true;
 			continue;
 		}
 		iter++;
@@ -1531,6 +1573,8 @@ void CharGen2Window::Training() {
 	PostCallback(THISBACK(GuiReenable));
 	PostCallback(THISBACK(PublishSnap));
 	PostCallback(THISBACK(RefreshStatus));
+	if (hit_limit && auto_gen)
+		PostCallback(THISBACK(AutoGen));   // last: GUI fully re-enabled first
 }
 
 // Streaming sampler worker: one engine GenerationStep per iteration with the
@@ -1573,9 +1617,10 @@ void CharGen2Window::Generation() {
 			if (pick <= 0) {
 				// END sentinel or the 100-step engine cap. A lone END in a
 				// still-young stream is usually sampling luck on a skewed
-				// distribution, not a real terminus: ignore it a few times
-				// before declaring the sample over.
-				if (end_holds++ < GEN_END_TOLERANCE)
+				// distribution, not a real terminus: ignore it — generously
+				// while nothing real has been emitted yet, see GEN_EMPTY_BUDGET.
+				int tol = gen_chips.IsEmpty() ? GEN_EMPTY_BUDGET : GEN_END_TOLERANCE;
+				if (end_holds++ < tol)
 					;                           // hold: loop continues, no chip added
 				else
 					generating = false;
@@ -1834,7 +1879,7 @@ void CharGen2Window::RefreshStatus() {
 		tag = "   [sampling " + IntStr(gd) + "/" + IntStr(gt) + (gpause ? " — paused]" : "]");
 	else if (stp)
 		tag = "   [idle]";
-	String msg = "ppl " + FN(ppl, 3) + "   examples " + IntStr(ticks) + "   [" + mdl + "]" + tag;
+	String msg = "ppl " + PplStr(ppl) + "   examples " + IntStr(ticks) + "   [" + mdl + "]" + tag;
 	status_label.SetText(msg);
 }
 

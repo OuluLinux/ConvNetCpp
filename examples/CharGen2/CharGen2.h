@@ -183,7 +183,7 @@ struct CharGen2Window : public TopWindow {
 	SliderCtrl lr_slide, temp_slide, speed_slide;
 	Button reset_button;
 
-	Splitter hsplit_grid, vleft_col, vsplit_bot;
+	Splitter hsplit_grid, vleft_col, vsplit_bot, hsplit_out;   // hsplit_out = [prediction | output pane]
 
 	// Two-page tab strip: the panel page above, and the shared input-
 	// tokenization / vocabulary board (examples/TokenViz) showing this demo's
@@ -197,6 +197,8 @@ struct CharGen2Window : public TopWindow {
 	Vector<double> hook_step_probs;             // engine-hook stream, folded per tick
 	int gen_count_req = 98;                     // engine hard-caps samples near 100 steps
 	int demo_step_limit = 0;                    // 0 = free-run training (env/CLI driven)
+	bool auto_gen = false;                      // CHARGEN2_AUTOGEN: stream one sample after capped training
+	void AutoGen();
 
 	Mutex lock;
 	bool running = false;
