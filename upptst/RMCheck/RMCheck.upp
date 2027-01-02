@@ -1,0 +1,10 @@
+description "Headless MoENet mixture-of-experts router self-test harness";
+
+uses
+    Core;
+
+file
+    main.cpp;
+
+mainconfig
+    "" = "";
