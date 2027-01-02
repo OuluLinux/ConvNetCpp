@@ -16,7 +16,7 @@ example.
 |---|---|---|---|
 | **AttentionBands** | Sliding-window attention — Mistral 7B (Hall 2, Sep 2023), Gemma 3, gpt-oss | causal heatmap ∩ distance band; band-width slider live; receptive-field compare | **landed 2027-01-01** — `examples/AttentionBands`, streaming generation + speed slider included |
 | **HeadShare** | Multi-head QA compressions — MQA/GQA (Llama 3, Gemma 3/4), MLA lineage (DeepSeek-V2→V3) | head-topology diagram: Q heads fanning into shared K/V groups; per-group attention grids | planned |
-| **RouterMoE** | Mixture-of-experts FFNs — Mixtral 8x7B (Hall 3, Dec 2023) onward | per-token router chips lighting up experts; router-probability bars; load-balance gauge over training | planned |
+| **RouterMoE** | Mixture-of-experts FFNs — Mixtral 8x7B (Hall 3, Dec 2023) onward | per-token router chips lighting up experts; router-probability bars; load-balance gauge over training | **landed 2027-01-02** — `examples/RouterMoE`, top-2 of 8 experts + Switch aux loss; total-vs-active nameplate |
 | **StateScan** | Linear/recurrent blocks — Mamba 2 (Hall 4), DeltaNet (Qwen3-Next), KDA (Kimi Linear), xLSTM | rolling state-norm scan instead of an attention matrix; sequence-length scaling readout | planned |
 | **ChatAgent** | Completion → chat → agents — instruct/chat templates (2022+) and tool-use loops | two-pane transcript; template toggle (raw completion vs chat-formatted); mini agent loop where the harness parses/executes/feeds back the model's pseudo tool-calls | planned |
 

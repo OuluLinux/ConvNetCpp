@@ -1,0 +1,19 @@
+description "RouterMoE example — mixture-of-experts FFNs with router telemetry";
+
+uses
+        CtrlLib,
+        TokenViz;
+
+options
+        "-I.";
+
+file
+        MoENet.cpp,
+        MoENet.h,
+        RouterMoE.cpp,
+        RouterMoE.h,
+        main.cpp;
+
+mainconfig
+        "" = "GUI",
+        "" = "GUI DEBUG";
